@@ -20,9 +20,10 @@ from typing import Callable
 
 from playwright.sync_api import Page, sync_playwright
 
+from . import calc, collect, login, safety
 from .common import (HUMAN_HANDOFF, STOP_REASONS, VIEWPORT, detect_problem, fail_screenshot,
                      find_element, finish_result, new_result, new_run_dir, page_messages,
-                     save_result, settle, url_path)
+                     robust_click, save_result, settle, url_path)
 from .dates import apply_rule
 
 VAR_PATTERN = re.compile(r"\{\{(.+?)\}\}")
@@ -56,6 +57,12 @@ def resolve_variables(macro: dict, overrides: dict[str, str],
     values = {}
     for v in macro["variables"]:
         val = overrides.get(v["name"])
+        if v.get("type") == "login" and not val:   # 로그인 정보: Windows 자격 증명 관리자에 저장돼 있으면 그 값
+            cred = login.get_cred(v["domain"])
+            if not cred:
+                raise MacroError(f"{v['domain']} 로그인 정보가 없습니다. 근무 지시 때 아이디·비밀번호를 입력하거나 저장해 주세요.")
+            values[v["name"]] = cred[0] if v.get("field") == "user" else cred[1]
+            continue
         if val is None:
             val = apply_rule(v["default_rule"], v["recorded_value"])
         if val is None:
@@ -127,10 +134,24 @@ def run_macro(macro_path: str | Path, values: dict[str, str], headless: bool = F
     result["variables"] = display_values(values)
     result["total"] = len(macro["steps"])
 
+    tables: dict[str, list[dict]] = {}   # AI가 만든 매크로의 '수집' 단계가 모은 표
+    by_agent = macro.get("source") == "agent"
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        context = browser.new_context(viewport=VIEWPORT, accept_downloads=True, locale="ko-KR")
-        page = context.new_page()
+        if by_agent:   # AI가 만든 매크로: 사이트별 로그인 기억(브라우저 저장 공간)으로 근무
+            browser = None
+            try:
+                context = p.chromium.launch_persistent_context(
+                    str(login.profile_dir(macro.get("start_url") or macro["steps"][0].get("value", ""))),
+                    headless=headless, viewport=VIEWPORT, accept_downloads=True, locale="ko-KR")
+            except Exception as e:
+                raise MacroError("이 사이트의 브라우저 저장 공간을 다른 근무(또는 로그인 창)가 쓰고 있습니다. "
+                                 f"그 일이 끝난 뒤 다시 시도하세요. ({str(e).splitlines()[0][:80]})")
+            login.restore_state(context, macro.get("start_url") or macro["steps"][0].get("value", ""))
+            page = context.pages[0] if context.pages else context.new_page()
+        else:
+            browser = p.chromium.launch(headless=headless)
+            context = browser.new_context(viewport=VIEWPORT, accept_downloads=True, locale="ko-KR")
+            page = context.new_page()
 
         for step in macro["steps"]:
             n, action = step["step"], step["action"]
@@ -146,8 +167,12 @@ def run_macro(macro_path: str | Path, values: dict[str, str], headless: bool = F
                    "status": "성공", "message": ""}
             try:
                 if action == "이동":
+                    if by_agent and safety.check("이동", None, value or step["page_url"]):
+                        raise StopRun("blocked", safety.check("이동", None, value or step["page_url"]))
                     # 화면 구조가 준비되면 진행 (외부 글꼴 등이 느려도 멈추지 않게)
                     page.goto(value or step["page_url"], wait_until="domcontentloaded", timeout=30000)
+                elif action in ("스크롤", "수집", "계산"):
+                    rec["message"] = _agent_step(page, step, tables, run_dir, result)
                 else:
                     # v4: 녹화 때와 같은 페이지에 있는지 확인
                     if checks and step.get("page_url") and url_path(page.url) != url_path(step["page_url"]):
@@ -165,8 +190,14 @@ def run_macro(macro_path: str | Path, values: dict[str, str], headless: bool = F
                             raise StopRun("element_not_found", step["target"])
                         if how != "id":
                             rec["message"] = f"({how}로 찾음) "
+                    if by_agent:   # AI가 만든 매크로는 실행 때도 금융 거래 차단 규칙을 다시 확인
+                        why = safety.check("입력" if action in ("입력", "선택") else "클릭", step["locator"], page.url)
+                        if why:
+                            raise StopRun("blocked", why)
                     if action == "입력":
                         el.fill(value)
+                    elif action == "엔터":
+                        el.press("Enter")
                     elif action == "선택":
                         _select(page, step, el, value)
                     elif action == "다운로드":
@@ -181,6 +212,8 @@ def run_macro(macro_path: str | Path, values: dict[str, str], headless: bool = F
                         rec["message"] += f"다운로드: {dl.suggested_filename}"
                     elif action == "제출":
                         el.evaluate("f => (f.form || f).requestSubmit()")
+                    elif by_agent:   # AI가 만든 매크로: 실제 사이트는 덮는 안내창 등이 있어 막히면 다른 방법으로 누름
+                        rec["message"] += robust_click(el)
                     else:
                         el.click()
                 settle(page)
@@ -211,12 +244,53 @@ def run_macro(macro_path: str | Path, values: dict[str, str], headless: bool = F
                     log(f"   화면: {run_dir / rec['screenshot']}")
                 log(f"   {HUMAN_HANDOFF}")
                 break
-        browser.close()
+        if by_agent:   # 로그인 상태(세션 쿠키 포함)를 다음 근무를 위해 저장
+            login.save_state(context, macro.get("start_url") or macro["steps"][0].get("value", ""))
+        context.close()
+        if browser:
+            browser.close()
 
     finish_result(result)
     save_result(run_dir, result)
     log(f"총 {result['total']}단계 중 {result['succeeded']}단계 성공 → {run_dir / 'result.json'}")
     return result
+
+
+def _agent_step(page: Page, step: dict, tables: dict, run_dir: Path, result: dict) -> str:
+    """AI가 만든 매크로의 단계: 스크롤 · 수집(화면 표 읽기) · 계산(계산 도구 상자). 결과 파일은 다운로드 목록에 넣는다."""
+    if step["action"] == "스크롤":
+        page.mouse.wheel(0, int(step.get("value") or 2500))
+        page.wait_for_timeout(900)
+        return ""
+    if step["action"] == "수집":
+        c = step["collect"]
+        rows = None
+        for _ in range(10):   # 목록이 늦게 그려지는 화면 대비 (최대 5초)
+            rows = collect.read_rows(page, c["selector"], c["kind"], c.get("item", ""), c["columns"])
+            if rows:
+                break
+            page.wait_for_timeout(500)
+        if rows is None:
+            raise StopRun("element_not_found", f"데이터 목록 '{c['name']}' (화면 구성이 바뀌었을 수 있음)")
+        if not rows:
+            raise StopRun("no_result", f"'{c['name']}' 목록이 비어 있습니다")
+        tables[c["name"]] = rows
+        fname = f"{re.sub(r'[^0-9A-Za-z가-힣_]+', '_', c['name'])}.csv"
+        collect.save_csv(rows, run_dir / fname)
+        result["downloads"].append(fname)
+        return f"{len(rows)}행 수집"
+    c = step["calc"]
+    if c["table"] not in tables:
+        raise StopRun("action_failed", f"계산할 표 '{c['table']}'가 없습니다 (앞의 수집 단계 실패)")
+    try:
+        out = calc.run(c["plan"], tables[c["table"]], tables)
+    except calc.CalcError as e:
+        raise StopRun("structure_mismatch", str(e).splitlines()[0])
+    tables[c["as"]] = out
+    fname = f"{re.sub(r'[^0-9A-Za-z가-힣_]+', '_', c['as'])}.xlsx"
+    calc.save_xlsx(out, run_dir / fname, c["as"])
+    result["downloads"].append(fname)
+    return f"결과 {len(out)}행" + (" (조건에 맞는 행 없음)" if not out else "")
 
 
 def describe(macro: dict, values: dict[str, str]) -> str:
@@ -294,8 +368,12 @@ def main() -> None:
             raise SystemExit(2)
 
     confirm = None if args.allow_changes or not sys.stdin.isatty() else _confirm_cli
-    result = run_macro(args.macro, values, headless=args.headless, checks=not args.no_checks,
-                       allow_changes=args.allow_changes, confirm=confirm)
+    try:
+        result = run_macro(args.macro, values, headless=args.headless, checks=not args.no_checks,
+                           allow_changes=args.allow_changes, confirm=confirm)
+    except MacroError as e:
+        print(f"오류: {e}")
+        raise SystemExit(2)
     print(f"RESULT_JSON={Path(result['run_dir']) / 'result.json'}")
     raise SystemExit(0 if result["success"] else 1)
 

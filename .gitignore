@@ -177,7 +177,7 @@ pyrightconfig.json
 recordings/
 mock_system/mock.db
 runs/
-# github_묶기.bat 결과물
+# 배포_일반용_묶기.bat / 배포_폐쇄망용_묶기.bat 결과물 (폐쇄망용 받기 캐시 포함)
 dist/
 # 관리 화면에서 올린 엑셀 파일 (개인 파일일 수 있으므로 공유하지 않음) / Excel 임시 잠금 파일
 uploads/
@@ -192,3 +192,11 @@ manuals/*.md
 
 # 업무 연결 정의 (개인 매크로를 가리키므로 공유하지 않음)
 chains/*.json
+
+# AI 직원 현황판 (각자 PC의 직원·업무 기록)
+staff/
+# AI 직원 로그인 기억 (사이트별 브라우저 저장 공간 — 로그인 쿠키가 들어 있으므로 절대 공유 금지)
+profiles/
+# 폐쇄망용 묶음을 푼 PC에만 있는 실행 파일 폴더
+python/
+browsers/

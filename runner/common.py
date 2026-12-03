@@ -26,6 +26,7 @@ STOP_REASONS = {
     "structure_mismatch": "엑셀 파일 형식(시트·머리글)이 녹화 때와 다릅니다. 같은 양식의 파일인지 확인하세요.",
     "excel_not_found": "엑셀 파일에서 대상(시트·열·행)을 찾지 못했습니다.",
     "formula_error": "수식 결과에 오류(#DIV/0!, #VALUE! 등)가 생겼습니다.",
+    "blocked": "금융 거래·계정 보호 규칙 때문에 AI가 실행할 수 없는 동작입니다.",
 }
 HUMAN_HANDOFF = "자동 실행을 멈췄습니다. 이 단계부터는 사람이 직접 처리하세요."
 
@@ -83,6 +84,22 @@ def find_element(page: Page, locator: dict, strategies=("id", "label", "text", "
         if time.monotonic() > deadline:
             return None, ""
         page.wait_for_timeout(200)
+
+
+def robust_click(loc: Locator) -> str:
+    """보통 클릭 → (다른 요소가 덮고 있거나 움직이는 화면이면) 강제 클릭 → 페이지 안에서 누르기. 쓴 방법을 돌려준다."""
+    try:
+        loc.click(timeout=4000)
+        return ""
+    except Exception:
+        pass
+    try:
+        loc.click(timeout=3000, force=True)
+        return "(강제 클릭)"
+    except Exception:
+        pass
+    loc.evaluate("e => e.click()")
+    return "(페이지 안에서 누름)"
 
 
 def settle(page: Page) -> None:

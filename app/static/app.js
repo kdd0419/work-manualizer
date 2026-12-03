@@ -125,7 +125,8 @@ async function refreshStatus() {
     $('#ai-chip').classList.toggle('disabled', !s.has_key);
     $('#ai-chip').title = s.has_key ? `${s.provider} · 모델: ${s.model || '서버 기본'}${s.external ? ' (외부 서비스 — 내부 정보는 사내 AI로)' : ''}`
       : '.env에 AI 설정이 없어 규칙 기반으로만 동작합니다';
-    $('#ai-text').textContent = s.has_key ? `${s.external ? 'AI' : '사내 AI'} · ${s.model || '기본 모델'}` : 'AI 키 없음 · 규칙 기반';
+    const pname = { gemini: 'Gemini', claude: 'Claude', openai: '사내 AI', ollama: '내 PC AI' }[s.provider_id] || 'AI';
+    $('#ai-text').textContent = s.has_key ? `${pname} · ${s.model || '기본 모델'}` : 'AI 키 없음 · 규칙 기반';
     $('#ai-chip').dataset.tip = $('#ai-text').textContent;
     state.aiExternal = s.external;
     checkUrl(); checkXlWarn();
@@ -136,73 +137,142 @@ async function refreshStatus() {
   }
 }
 
-// ================================================================ 사이드바: 업무 사이트 바로가기
-// 녹화 탭 ☆ 즐겨찾기와 같은 목록. 이 PC에서 접속되는지(사내망·VPN) 점으로 보여 주고, 열기·바로 녹화
+// ================================================================ ⚙ AI 연결 설정 + AI 상태판
+// 연결 방식(Gemini / Claude / 사내 AI)·모델·키를 화면에서 고른다. .env에 저장되고 서버를 다시 켜지 않아도 바로 적용
+async function openAiSettings(sel = null) {
+  let s;
+  try { s = await api('/api/ai/settings'); } catch (e) { toast(e.message, 'bad'); return; }
+  const p = sel || s.provider;
+  const info = s.providers.find((x) => x.id === p);
+  const same = p === s.provider;
+  const model = same ? s.model : s.defaults[p];
+  const known = [...new Set([...(state.aiModels?.[p] || []), ...(s.known[p] || [])])];
+  const rows = (s.status || []).map((m) => {
+    const u = s.usage[m.model] || { ok: 0, fail: 0 };
+    return `<tr><td><b>${esc(m.model)}</b>${m.model === s.last_model ? ' <span class="chip">마지막 응답</span>' : ''}</td>
+      <td>${m.resting ? `<span class="tag warn">쉬는 중 · ${Math.ceil(m.resting / 60)}분 남음</span>` : '<span class="tag ok">사용 가능</span>'}</td>
+      <td class="num">${u.ok}</td><td class="num">${u.fail}</td></tr>`;
+  }).join('');
+  openStaffModal('⚙ AI 연결 설정 · 상태판', `
+    <div class="vlabel">연결 방식</div>
+    <div class="ai-prov">${s.providers.map((x) => `<label class="${x.id === p ? 'on' : ''}"><input type="radio" name="aip" value="${x.id}" ${x.id === p ? 'checked' : ''}>
+      <b>${esc(x.label)}</b>${x.paid ? '<span class="tag warn">유료</span>' : ''}${x.id === s.provider ? '<span class="chip">지금 사용 중</span>' : ''}<small>${esc(x.note)}</small></label>`).join('')}</div>
+    ${info.paid ? '<p class="warn">💳 <b>Claude API는 쓴 만큼 요금이 나갑니다.</b> AI 직원의 첫 근무(화면 직접 조작)는 호출이 많아 요금이 더 듭니다. 요금과 한도는 Anthropic 콘솔에서 확인하세요.</p>' : ''}
+    ${p === 'openai' ? `<label>사내 AI 주소 <small>/chat/completions 앞까지</small><input id="ai-url" value="${esc(s.base_url)}" placeholder="https://ai.사내도메인/v1"></label>` : ''}
+    ${p === 'ollama' ? `<div class="ollama-box" id="ai-ollama"><p class="hint">내 PC의 Ollama를 확인하는 중…</p></div>
+      <table class="ai-status"><thead><tr><th>추천 모델</th><th>받는 용량</th><th>쓰임</th><th>사진</th></tr></thead><tbody>
+      ${s.ollama_recommended.map((m) => `<tr><td><code>${esc(m.name)}</code></td><td>${esc(m.size)}</td><td>${esc(m.use)}</td><td>${m.vision ? '읽음' : '—'}</td></tr>`).join('')}</tbody></table>
+      <p class="sm-note">💡 키·요금이 없고 데이터가 PC 밖으로 나가지 않아 내부 정보에 안전합니다. 다만 <b>PC 사양에 따라 느릴 수 있고</b>, Claude·Gemini보다 품질이 낮아
+        <b>AI 직원 첫 근무(화면 직접 조작)</b>처럼 어려운 일은 잘 안 될 수 있습니다. 사진을 못 읽는 모델이면 고급 설정의 '화면 사진 보내기'를 끄세요.</p>` : `
+    <label>API 키 <small>${s.keys[p] ? `지금 키: ${esc(s.keys[p])} — 바꿀 때만 새로 넣으세요` : p === 'openai' ? '키 없이 열려 있으면 비워 두세요' : '아직 없음'}</small>
+      <input id="ai-key" type="password" autocomplete="off" placeholder="${p === 'claude' ? 'sk-ant-…' : p === 'gemini' ? 'AIza…' : '(선택)'}"></label>`}
+    <div class="form-grid">
+      <label>모델 (버전) <small>목록에서 고르거나 직접 입력</small><input id="ai-model" list="ai-model-list" value="${esc(model)}">
+        <datalist id="ai-model-list">${known.map((m) => `<option value="${esc(m)}">`).join('')}</datalist></label>
+      <label>예비 모델 <small>쉼표로 여러 개 · 막히면 차례로 사용</small><input id="ai-fb" value="${esc(same ? s.fallback : '')}" placeholder="${p === 'gemini' ? 'gemini-3.8-flash,gemini-3.5-flash-lite' : p === 'claude' ? '예: claude-sonnet-5-5' : ''}"></label>
+    </div>
+    ${p === 'claude' ? `<label>생각 깊이 <small>깊을수록 정확하지만 느리고 요금이 더 듭니다</small><select id="ai-effort">
+      ${[['', '모델 기본값'], ['low', '빠르게 (low)'], ['medium', '보통 (medium)'], ['high', '깊게 (high)']].map(([v, l]) => `<option value="${v}" ${v === (same ? s.effort : '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+    <details class="tk-draft"><summary>고급 설정</summary>
+      ${p === 'ollama' ? `<label>Ollama 주소 <small>다른 PC의 Ollama를 쓸 때만 바꾸세요</small><input id="ai-url" value="${esc(s.ollama_url)}"></label>` : ''}
+      <label class="check"><input type="checkbox" id="ai-img" ${s.send_images ? 'checked' : ''}> 화면 사진도 AI에게 보내기 (이미지를 못 받는 모델이면 끄기)</label>
+      <label class="check"><input type="checkbox" id="ai-ssl" ${s.verify_ssl ? 'checked' : ''}> 보안 인증서 확인 (사내 인증서 때문에 연결이 안 될 때만 끄기)</label></details>
+    <div class="actions"><button class="ghost" id="ai-list">↻ 이 키로 쓸 수 있는 모델 받기</button><span class="spacer"></span>
+      <button class="ghost" id="ai-save">저장</button><button class="primary" id="ai-save-test">저장하고 연결 확인</button></div>
+    <p class="hint" id="ai-result"></p>
+    <div class="vlabel">📊 AI 상태판 <small class="hint">지금 설정의 모델 · 오늘 호출 수</small> <a href="#" id="ai-refresh">↻</a></div>
+    <div class="table-wrap"><table class="ai-status"><thead><tr><th>모델</th><th>상태</th><th class="num">오늘 성공</th><th class="num">오늘 실패</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="4" class="hint">아직 기록이 없습니다</td></tr>'}</tbody></table></div>
+    <p class="hint">한도 초과·혼잡이 나면 그 모델을 잠시(한도 초과 15분·혼잡 3분) 쉬게 하고 예비 모델로 넘어갑니다. 무료 Gemini 한도는 다음 날 다시 채워집니다.</p>`);
+  $$('#sm-body input[name=aip]').forEach((r) => (r.onchange = () => openAiSettings(r.value)));
+  $('#ai-refresh').onclick = (e) => { e.preventDefault(); openAiSettings(p); };
+  if (p === 'ollama') {   // 내 PC의 Ollama 확인 (설치는 하지 않음)
+    const box = $('#ai-ollama');
+    const draw = async () => {
+      box.innerHTML = '<p class="hint">내 PC의 Ollama를 확인하는 중…</p>';
+      let o;
+      try { o = await api('/api/ai/ollama'); } catch (e) { o = { running: false, models: [] }; }
+      if (!o.running) {
+        box.innerHTML = `<p class="warn">⚠ <b>Ollama가 설치되어 있지 않거나 꺼져 있습니다.</b> (${esc(o.url || '')})</p>
+          <ol class="ollama-steps"><li><a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com</a>에서 Windows용을 내려받아 설치합니다 (무료).</li>
+            <li>명령 창(PowerShell)에서 추천 모델을 받습니다: <code>ollama pull qwen3:8b</code> (수 GB, 처음 한 번)</li>
+            <li>Ollama가 켜진 상태에서 아래 <b>[다시 확인]</b>을 누르고 모델을 고른 뒤 저장합니다.</li></ol>
+          <button class="ghost sm" id="ol-recheck">↻ 다시 확인</button>`;
+      } else {
+        box.innerHTML = `<p>✅ <b>Ollama 켜져 있음</b> ${o.version ? `(버전 ${esc(o.version)})` : ''} · 받아 둔 모델 ${o.models.length}개 <button class="ghost xs" id="ol-recheck">↻</button></p>
+          ${o.models.length ? `<div class="ol-models">${o.models.map((m) => `<button type="button" class="chip ol-pick" data-m="${esc(m.name)}">${esc(m.name)} <small>${m.size_gb}GB</small></button>`).join('')}</div>
+            <small class="hint">누르면 모델 칸에 들어갑니다.</small>`
+          : '<p class="warn">받아 둔 모델이 없습니다. 명령 창에서 <code>ollama pull qwen3:8b</code> 로 받은 뒤 다시 확인하세요.</p>'}`;
+        $('#ai-model-list').innerHTML = [...new Set([...o.models.map((m) => m.name), ...known])].map((m) => `<option value="${esc(m)}">`).join('');
+        $$('.ol-pick', box).forEach((b) => (b.onclick = () => { $('#ai-model').value = b.dataset.m; }));
+        if (!$('#ai-model').value && o.models[0]) $('#ai-model').value = o.models[0].name;
+      }
+      $('#ol-recheck').onclick = draw;
+    };
+    draw();
+  }
+  const body = () => ({ provider: p, key: $('#ai-key')?.value.trim() || '', model: $('#ai-model').value.trim(), fallback: $('#ai-fb').value.trim(),
+    base_url: $('#ai-url')?.value.trim(), effort: $('#ai-effort')?.value || '', send_images: $('#ai-img').checked, verify_ssl: $('#ai-ssl').checked });
+  const save = async (test) => {
+    const out = $('#ai-result');
+    out.textContent = '저장 중…';
+    try {
+      const r = await api('/api/ai/settings', { body: body() });
+      out.textContent = `저장했습니다: ${r.provider} · ${r.model}${r.configured ? ''
+        : p === 'ollama' ? ' (Ollama가 꺼져 있어 아직 쓸 수 없습니다 — 켜면 바로 쓸 수 있습니다)' : ' (키가 없어 아직 쓸 수 없습니다)'}`;
+      refreshStatus();
+      if (test && r.configured) {
+        out.textContent = '연결 확인 중…';
+        const t = await api('/api/ai/test', { body: {} });
+        out.innerHTML = `✅ <b>연결 성공</b> · ${esc(t.model)} · ${t.seconds}초 · "${esc(t.text)}"`;
+      }
+      toast('AI 연결 설정을 저장했습니다', 'ok');
+    } catch (e) { out.textContent = `⚠ ${e.message}`; toast(e.message, 'bad'); }
+  };
+  $('#ai-save').onclick = () => save(false);
+  $('#ai-save-test').onclick = () => save(true);
+  $('#ai-list').onclick = async () => {
+    if (!same) { $('#ai-result').textContent = '먼저 이 연결 방식으로 저장한 뒤 모델 목록을 받을 수 있습니다.'; return; }
+    try {
+      const r = await api('/api/ai/models', { body: {} });
+      (state.aiModels ||= {})[p] = r.models;
+      $('#ai-model-list').innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join('');
+      $('#ai-result').textContent = r.live ? `이 키로 쓸 수 있는 모델 ${r.models.length}개를 받았습니다. 모델 칸을 눌러 고르세요.` : `목록을 받지 못해 기본 목록을 보여 줍니다 (${r.error || ''})`;
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+$('#ai-settings').onclick = () => openAiSettings();
+
+// ================================================================ 녹화 탭 즐겨찾기: 접속 상태 점 + 새 탭으로 열기
+// 이 PC에서 접속되는지(사내망·VPN)를 서버가 확인해 점으로 보여 준다
 state.siteState = {};
 const isMockUrl = (u) => u.startsWith(MOCK_PREFIX);
 
-function renderSites() {
-  const real = state.favorites.map((f, i) => ({ ...f, i })).filter((f) => !isMockUrl(f.url));
-  const mock = state.favorites.map((f, i) => ({ ...f, i })).filter((f) => isMockUrl(f.url));
-  const row = (f) => {
-    const st = state.siteState[f.url] || { state: 'checking', message: '접속 확인 중…' };
-    return `<li class="site ${st.state}" title="${esc(f.url)}\n${esc(st.message)}">
-      <span class="dot" aria-label="${esc(st.message)}"></span>
-      <a href="${esc(f.url)}" target="_blank" rel="noopener" data-open="${f.i}">${esc(f.name)}</a>
-      <button type="button" data-rec="${f.i}" title="이 사이트 녹화하기" aria-label="${esc(f.name)} 녹화">🎬</button>
-      <button type="button" data-del="${f.i}" title="목록에서 삭제" aria-label="${esc(f.name)} 삭제">✕</button></li>`;
-  };
-  $('#sites-list').innerHTML = (real.map(row).join('')
-      || '<li class="sites-empty">＋를 눌러 자주 쓰는 업무 사이트(사내 주소 포함)를 등록하세요</li>')
-    + (mock.length ? `<li class="sites-group">🧪 시험용 가상 사이트</li>${mock.map(row).join('')}` : '');
-  $$('#sites-list [data-open]').forEach((a) => (a.onclick = async (e) => {
-    const f = state.favorites[+a.dataset.open];
-    if (!isMockUrl(f.url) || state.siteState[f.url]?.state === 'ok') return;   // 실제 사이트는 그냥 새 탭
-    e.preventDefault();   // 가상 사이트가 꺼져 있으면 켠 뒤 열기
-    const w = window.open('about:blank', '_blank');
-    try { w.document.write('<p style="font:16px sans-serif;padding:40px;color:#555">시험용 가상 시스템을 켜는 중입니다… (몇 초)</p>'); } catch (err) {}
-    try { await api('/api/mock/start', { body: {} }); if (w) w.location = f.url; checkSites(); }
-    catch (err) { w?.close(); toast(err.message, 'bad'); }
-  }));
-  $$('#sites-list [data-rec]').forEach((b) => (b.onclick = () => {
-    const f = state.favorites[+b.dataset.rec];
-    showTab('record'); setRecMode('site');
-    $('#rec-url').value = f.url; onUrlChange();
-    $('#rec-name').focus();
-    toast(`녹화할 사이트: ${f.name} — 녹화 이름을 넣고 시작하세요`, 'info');
-  }));
-  $$('#sites-list [data-del]').forEach((b) => (b.onclick = () => deleteFavorite(state.favorites[+b.dataset.del])));
-}
-
 async function checkSites() {
-  $('#sites-check').classList.add('spin');
+  if (!state.favorites.length) return;
+  $('#fav-check').classList.add('loading');
   try {
     (await api('/api/favorites/check', { body: {} })).forEach((r) => (state.siteState[r.url] = r));
   } catch (e) { /* 확인 실패는 조용히 */ }
-  $('#sites-check').classList.remove('spin');
-  renderSites();
+  $('#fav-check').classList.remove('loading');
+  renderFavorites();
 }
+$('#fav-check').onclick = checkSites;
 
-$('#sites-check').onclick = checkSites;
-$('#sites-title').onclick = () => { if ($('.app').classList.contains('collapsed')) setSideCollapsed(false); };
-$('#sites-add').onclick = () => { $('#sites-form').hidden = !$('#sites-form').hidden; if (!$('#sites-form').hidden) $('#site-name').focus(); };
-$('#site-cancel').onclick = () => ($('#sites-form').hidden = true);
-$('#sites-form').onsubmit = async (e) => {
-  e.preventDefault();
-  let url = $('#site-url').value.trim();
-  if (url && !/^https?:\/\//i.test(url)) url = `http://${url}`;   // intra.회사.com 처럼 입력해도 되게
-  try {
-    state.favorites = await api('/api/favorites', { body: { url, name: $('#site-name').value.trim() } });
-    $('#sites-form').hidden = true; $('#site-name').value = ''; $('#site-url').value = '';
-    toast('업무 사이트를 등록했습니다 (녹화 탭 즐겨찾기에도 나옵니다)', 'ok');
-    renderFavorites(); checkSites();
-  } catch (err) { toast(err.message, 'bad'); }
-};
+// 새 탭으로 열기 (꺼진 시험용 가상 사이트는 켠 뒤 연다)
+async function openSite(f) {
+  if (!isMockUrl(f.url) || state.siteState[f.url]?.state === 'ok') { window.open(f.url, '_blank', 'noopener'); return; }
+  const w = window.open('about:blank', '_blank');
+  try { w.document.write('<p style="font:16px sans-serif;padding:40px;color:#555">시험용 가상 시스템을 켜는 중입니다… (몇 초)</p>'); } catch (err) {}
+  try { await api('/api/mock/start', { body: {} }); if (w) w.location = f.url; checkSites(); }
+  catch (err) { w?.close(); toast(err.message, 'bad'); }
+}
 
 // ================================================================ 탭
 
 function movePill() {
   const b = $(`#tabs button[data-tab="${state.tab}"]`);
+  $('#nav-pill').style.opacity = b ? '' : '0';   // AI 직원 현황판처럼 메뉴에 없는 화면이면 선택 표시를 숨김
   if (b) $('#nav-pill').style.transform = `translateY(${b.offsetTop}px)`;
 }
 
@@ -210,6 +280,7 @@ function showTab(name) {
   state.tab = name;
   document.body.dataset.tab = name;
   $$('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  $('#team-mini').classList.toggle('active', name === 'staff');   // AI 직원은 왼쪽 아래 카드로만 들어감
   movePill();
   $$('.tab').forEach((t) => {
     const on = t.id === `tab-${name}`;
@@ -226,6 +297,7 @@ function showTab(name) {
   if (name === 'record') loadRecordings();
   if (name === 'analyze' || name === 'manual') loadRecordings().then(loadDetail);
   if (name === 'run') loadMacros();
+  if (name === 'staff') { state.staffHtml = ''; loadStaff(); }
   try { localStorage.setItem('tab', name); } catch (e) {}
 }
 $$('#tabs button').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
@@ -388,25 +460,111 @@ async function loadRecordings() {
   const tbody = $('#rec-table tbody');
   tbody.innerHTML = state.recordings.map((r) => `
     <tr>
-      <td class="rec-name"><b><span class="kind" title="${r.kind === 'excel' ? '엑셀 녹화' : '웹 녹화'}">${r.kind === 'excel' ? '📊' : '🌐'}</span>${esc(r.name)}</b><span>${esc(r.kind === 'excel' ? r.source : r.id)}</span></td>
-      <td class="num">${r.events}</td>
+      <td class="rec-name"><b><span class="kind" title="${r.kind === 'excel' ? '엑셀 녹화' : r.kind === 'ai_manual' ? '녹화 없이 AI 작성' : '웹 녹화'}">${r.kind === 'excel' ? '📊' : r.kind === 'ai_manual' ? '📝' : '🌐'}</span>${esc(r.name)}</b><span>${esc(r.kind === 'excel' || r.kind === 'ai_manual' ? r.source : r.id)}</span></td>
+      <td class="num">${r.kind === 'ai_manual' ? '-' : r.events}</td>
       <td>${esc(r.started_at.replace('T', ' '))}</td>
-      <td>${pipeline(r)}</td>
-      <td><button class="sm" data-open="${esc(r.id)}">열기 →</button></td>
+      <td>${r.kind === 'ai_manual' ? '<span class="tag blue">AI 작성 매뉴얼</span>' : pipeline(r)}</td>
+      <td><button class="sm" data-open="${esc(r.id)}" ${r.kind === 'ai_manual' ? 'data-man="1"' : ''}>열기 →</button></td>
     </tr>`).join('');
   animateRows(tbody);
   $('#rec-empty').hidden = state.recordings.length > 0;
   $$('[data-open]', tbody).forEach((b) => (b.onclick = () => {
     state.recId = b.dataset.open;
-    showTab('analyze');
+    showTab(b.dataset.man ? 'manual' : 'analyze');   // AI 작성 매뉴얼은 바로 매뉴얼 탭으로
   }));
 
   const sel = $('#rec-select');
   if (!visible.find((r) => r.id === state.recId)) state.recId = visible[0]?.id || null;
   sel.innerHTML = visible.map((r) =>
-    `<option value="${esc(r.id)}" ${r.id === state.recId ? 'selected' : ''}>${r.kind === 'excel' ? '📊 ' : ''}${esc(r.name)} · ${esc(r.started_at.replace('T', ' '))}</option>`
+    `<option value="${esc(r.id)}" ${r.id === state.recId ? 'selected' : ''}>${r.kind === 'excel' ? '📊 ' : r.kind === 'ai_manual' ? '📝 ' : ''}${esc(r.name)} · ${esc(r.started_at.replace('T', ' '))}</option>`
   ).join('') || '<option value="">녹화가 없습니다</option>';
 }
+
+// ---------------- 📝 녹화 없이 AI로 매뉴얼 만들기: 설명·참고 자료 → 되묻기 → 매뉴얼 (매뉴얼 탭에서 고치기·검토·물어보기·PDF)
+state.aim = {};
+async function openAiManual(keep = false) {
+  if (!keep) state.aim = {};
+  const a = state.aim;
+  openStaffModal('📝 녹화 없이 AI로 매뉴얼 만들기', `
+    ${state.hasKey ? '' : '<p class="warn">AI가 연결되어 있지 않아 쓸 수 없습니다 (.env에 AI 설정).</p>'}
+    <label>매뉴얼 이름 (업무 이름)<input id="am-title" maxlength="40" value="${esc(a.title || '')}" placeholder="예: 월말 법인카드 사용 내역 정산"></label>
+    <label>어떤 업무인가요? <small>처음 하는 사람에게 설명하듯 순서·화면·판단 기준을 적을수록 정확해집니다</small>
+      <textarea id="am-desc" rows="6" placeholder="예: 매달 말일에 그룹웨어 경비 메뉴에서 법인카드 사용 내역을 엑셀로 내려받아, 영수증이 없는 건을 표시하고 부서별 합계를 내서 재무팀에 메일로 보낸다. 10만원 넘는 건은 사유를 확인한다.">${esc(a.desc || '')}</textarea></label>
+    <details class="am-ref" ${a.pasted || (a.files || []).length ? 'open' : ''}><summary>📎 참고 자료 (선택) — 기존 문서·엑셀 양식·화면 사진</summary>
+      <label>붙여 넣을 글<textarea id="am-pasted" rows="3" placeholder="기존 업무 문서, 메일 내용 등을 붙여 넣으세요">${esc(a.pasted || '')}</textarea></label>
+      <label class="am-drop" id="am-drop"><input type="file" id="am-files" multiple accept=".txt,.md,.csv,.xlsx,.xlsm,.docx,.pdf,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
+        <b>파일을 끌어다 놓거나 눌러서 고르기</b><small>txt · md · csv · 엑셀 · 워드(docx) · PDF · 화면 사진 (최대 10개) — 사진은 매뉴얼 끝 '참고 화면'에도 들어갑니다</small>
+        <span id="am-names">${(a.files || []).map(esc).join(', ')}</span></label>
+    </details>
+    <p class="sm-note">AI가 애매한 부분을 먼저 묻고 매뉴얼을 씁니다. 설명에 없는 메뉴 이름·수치는 지어내지 않고 <b>[확인 필요]</b>로 표시합니다.
+      만든 매뉴얼은 ③ 매뉴얼 탭에서 고치기·수정 검토·물어보기·PDF를 그대로 쓸 수 있습니다.</p>
+    <div class="actions"><span class="spacer"></span><button class="primary" id="am-next" ${state.hasKey ? '' : 'disabled'}>💬 AI에게 설명하기</button></div>`);
+  const upload = async (files) => {
+    if (!files.length) return;
+    const fd = new FormData();
+    [...files].slice(0, 10).forEach((f) => fd.append('files', f, f.name));
+    $('#am-names').textContent = '올리는 중…';
+    try {
+      const res = await fetch('/api/ai-manual/files', { method: 'POST', body: fd });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || res.statusText);
+      a.token = d.token; a.files = d.files;
+      $('#am-names').textContent = d.files.length ? `✓ ${d.files.join(', ')}` : '읽을 수 있는 파일이 없습니다';
+    } catch (e) { $('#am-names').textContent = ''; toast(e.message, 'bad'); }
+  };
+  const drop = $('#am-drop');
+  $('#am-files').onchange = (e) => upload(e.target.files);
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); upload(e.dataTransfer.files); };
+  $('#am-next').onclick = async (e) => {
+    Object.assign(a, { title: $('#am-title').value.trim(), desc: $('#am-desc').value.trim(), pasted: $('#am-pasted').value });
+    if (!a.title) { toast('매뉴얼 이름을 넣어 주세요', 'bad'); return; }
+    if (a.desc.length < 5) { toast('업무를 조금 더 자세히 설명해 주세요', 'bad'); return; }
+    const b = e.currentTarget; b.classList.add('loading'); b.disabled = true;
+    $('#sm-body .actions').insertAdjacentHTML('beforebegin', '<p class="hint" id="am-wait">AI가 설명과 참고 자료를 읽는 중입니다 (보통 5~30초)…</p>');
+    try {
+      a.clar = await api('/api/ai-manual/clarify', { body: { title: a.title, description: a.desc, pasted: a.pasted, token: a.token } });
+      aiManualAsk();
+    } catch (err) { toast(err.message, 'bad'); b.classList.remove('loading'); b.disabled = false; $('#am-wait')?.remove(); }
+  };
+}
+
+function aiManualAsk() {
+  const a = state.aim, c = a.clar;
+  openStaffModal('📝 AI 매뉴얼 · 되묻기', `
+    <div class="sm-note"><b>🤖 이렇게 이해했습니다</b><br>${esc(c.understood)}</div>
+    ${c.questions.length ? c.questions.map((q) => `
+      <div class="tk-q" data-q="${esc(q.id)}"><b>${esc(q.question)}</b>
+        <div class="tk-choices">${q.choices.map((ch) => `<label><input type="radio" name="${esc(q.id)}" value="${esc(ch)}" ${ch === q.default ? 'checked' : ''}><span>${esc(ch)}</span></label>`).join('')}
+          <label class="tk-own"><input type="radio" name="${esc(q.id)}" value="__own"><span>직접 입력</span></label></div>
+        <input class="tk-own-text" placeholder="직접 입력" hidden></div>`).join('')
+      : '<p class="hint">더 물어볼 것이 없습니다. 바로 매뉴얼을 쓰겠습니다.</p>'}
+    <div class="actions"><button class="ghost" id="am-back">← 설명 고치기</button><span class="spacer"></span><button class="primary" id="am-make">📝 매뉴얼 쓰기</button></div>`);
+  $$('#sm-body .tk-q').forEach((box) => $$('input[type=radio]', box).forEach((r) => (r.onchange = () => {
+    const own = $('.tk-own-text', box); own.hidden = r.value !== '__own'; if (!own.hidden) own.focus();
+  })));
+  $('#am-back').onclick = () => openAiManual(true);
+  $('#am-make').onclick = async (e) => {
+    const answers = c.questions.map((q) => {
+      const box = $(`#sm-body .tk-q[data-q="${CSS.escape(q.id)}"]`);
+      const v = $('input[type=radio]:checked', box)?.value;
+      return { question: q.question, answer: v === '__own' ? $('.tk-own-text', box).value.trim() : v || q.default };
+    });
+    const b = e.currentTarget; b.classList.add('loading'); b.disabled = true;
+    $('#sm-body .actions').insertAdjacentHTML('beforebegin', '<p class="hint" id="am-wait">AI가 매뉴얼을 쓰는 중입니다 (보통 20초~1분)…</p>');
+    try {
+      const r = await api('/api/ai-manual/create', { body: { title: a.title, description: a.desc, pasted: a.pasted, token: a.token, answers } });
+      closeStaffModal();
+      state.aim = {};
+      state.recId = r.id;
+      toast('매뉴얼을 만들었습니다. [확인 필요] 표시된 곳을 확인하고 고쳐 주세요', 'ok');
+      showTab('manual');
+    } catch (err) { toast(err.message, 'bad'); b.classList.remove('loading'); b.disabled = false; $('#am-wait')?.remove(); }
+  };
+}
+$('#ai-manual-new').onclick = () => openAiManual();
+$('#ai-manual-new2').onclick = () => openAiManual();
 
 $('#rec-refresh').onclick = loadRecordings;
 $('#rec-select').onchange = (e) => { state.recId = e.target.value; loadDetail(); };
@@ -446,13 +604,20 @@ async function loadFavorites() {
 
 function renderFavorites() {
   const cur = $('#rec-url').value.trim();
-  $('#fav-list').innerHTML = state.favorites.map((f, i) => `
-    <button type="button" class="fav ${f.url === cur ? 'on' : ''}" data-i="${i}" title="${esc(f.url)}">
-      ${esc(f.name)}<small>${esc(f.url)}</small>
-      <span class="x" role="button" data-del="${i}" title="즐겨찾기에서 삭제" aria-label="${esc(f.name)} 삭제">✕</span>
-    </button>`).join('') || '<p class="fav-empty">즐겨찾기가 없습니다. 아래에 주소를 입력하고 ☆ 즐겨찾기를 누르세요.</p>';
+  $('#fav-list').innerHTML = state.favorites.map((f, i) => {
+    const st = state.siteState[f.url] || { state: 'checking', message: '접속 확인 중…' };
+    return `
+    <button type="button" class="fav ${f.url === cur ? 'on' : ''} ${st.state}" data-i="${i}" title="${esc(f.url)}\n${esc(st.message)}">
+      <span class="fav-name"><span class="dot" aria-label="${esc(st.message)}"></span>${esc(f.name)}</span><small>${esc(f.url)}</small>
+      <span class="fav-acts">
+        <span class="x open" role="button" data-open="${i}" title="새 탭으로 열어 보기 (녹화 아님)" aria-label="${esc(f.name)} 새 탭으로 열기">↗</span>
+        <span class="x" role="button" data-del="${i}" title="즐겨찾기에서 삭제" aria-label="${esc(f.name)} 삭제">✕</span>
+      </span>
+    </button>`;
+  }).join('') || '<p class="fav-empty">즐겨찾기가 없습니다. 아래에 주소(사내 주소 포함)를 입력하고 ☆ 즐겨찾기를 누르세요.</p>';
+  $$('#fav-list [data-open]').forEach((x) => (x.onclick = (e) => { e.stopPropagation(); openSite(state.favorites[+x.dataset.open]); }));
   $$('#fav-list .fav').forEach((b) => (b.onclick = (e) => {
-    if (e.target.closest('[data-del]')) return;
+    if (e.target.closest('[data-del],[data-open]')) return;
     $('#rec-url').value = state.favorites[+b.dataset.i].url;
     onUrlChange();
   }));
@@ -462,7 +627,6 @@ function renderFavorites() {
   star.classList.toggle('on', isFav);
   star.textContent = isFav ? '★ 즐겨찾기됨' : '☆ 즐겨찾기';
   star.title = isFav ? '누르면 즐겨찾기에서 삭제' : '이 주소를 즐겨찾기에 추가';
-  renderSites();
 }
 
 async function deleteFavorite(f) {
@@ -494,6 +658,7 @@ async function saveFavorite() {
     state.favorites = await api('/api/favorites', { body: { url, name } });
     $('#fav-add').hidden = true;
     toast(`즐겨찾기에 추가했습니다: ${name || url}`, 'ok');
+    checkSites();
   } catch (e) { toast(e.message, 'bad'); }
   renderFavorites();
 }
@@ -577,6 +742,14 @@ async function loadDetail() {
   $('#btn-manual').disabled = !d.steps;
   $('#ana-hint').textContent = d.steps ? '' : `이벤트 ${d.events}개가 녹화되어 있습니다. "① 단계 해석"을 누르세요.`;
   $('#man-hint').textContent = d.steps ? '' : '먼저 해석 탭에서 단계 해석을 하세요.';
+  // 녹화 없이 AI가 쓴 매뉴얼: 해석·매크로·질문·말로 고치기는 없고, 매뉴얼 고치기·검토·물어보기·PDF만
+  const aiMan = d.kind === 'ai_manual';
+  ['#btn-interpret', '#btn-macro', '#btn-questions', '#btn-manual'].forEach((s) => ($(s).hidden = aiMan));
+  $('#edit-card').hidden = aiMan;
+  if (aiMan) {
+    $('#ana-hint').textContent = '녹화 없이 AI가 작성한 매뉴얼입니다. 해석할 녹화가 없으니 ③ 매뉴얼 탭에서 보고 고치세요.';
+    $('#man-hint').textContent = '📝 녹화 없이 AI가 작성한 매뉴얼입니다. 실제 화면과 다른 곳은 ✏️ 수정으로 고치고, 화면 사진은 끌어다 놓아 넣으세요.';
+  }
   renderSteps(d);
   renderOverview(d);
   state.detail = d;
@@ -1414,6 +1587,938 @@ function renderChainResult(r) {
   animateRows($('#chain-result tbody'));
   if (r.success) confetti();
 }
+
+// ================================================================ 👥 AI 직원 현황판
+// 직원 한 명 = 업무(매크로) 하나를 맡은 담당자. 팀장(사용자)이 지시 → 결재 → 직원이 혼자 근무 → 결과 보고
+
+const STAFF_STATUS = {
+  pending: { label: '결재 대기', cls: 'warn', order: 0 },
+  asking: { label: '결재 대기 · 근무 중', cls: 'warn', order: 0 },
+  stopped: { label: '멈춤 · 확인 필요', cls: 'bad', order: 1 },
+  failed: { label: '실패 · 확인 필요', cls: 'bad', order: 1 },
+  partial: { label: '일부 빠짐 · 확인 필요', cls: 'warn', order: 1 },
+  working: { label: '근무 중', cls: 'blue', order: 2 },
+  approved: { label: '시작 준비', cls: 'blue', order: 2 },
+  queued: { label: '🚦 순서 기다림', cls: 'blue', order: 2 },
+  done: { label: '완료 보고', cls: 'ok', order: 3 },
+  idle: { label: '대기', cls: '', order: 4 },
+};
+const STEP_ICON = { run: '▶', calc: '🧮', ai: '🤖', approve: '📝', output: '📦' };
+const STEP_LABEL = { run: '개별 업무 실행', calc: '계산·합치기', ai: 'AI에게 시키기', approve: '팀장 확인', output: '결과물 만들기' };
+state.staff = { list: [], avatars: [], summary: {} };
+const prevStaffStatus = {};
+const runFile = (run, f) => `<a href="/files/runs/${encodeURIComponent(run)}/${encodeURIComponent(f)}">${esc(f)}</a>`;
+// runs/ 기준 상대 경로 링크 (업무 묶음 결과물)
+const relFile = (p) => `<a href="/files/runs/${p.split('/').map(encodeURIComponent).join('/')}">${esc(p.split('/').pop())}</a>`;
+const BUSY = ['working', 'pending', 'approved', 'asking', 'queued'];
+const WEEKK = '월화수목금토일';
+// 예약 근무 설정 → "매주 월,수 09:00"
+function scheduleText(sc) {
+  if (!sc?.on) return '';
+  const when = sc.kind === 'weekly' ? `매주 ${(sc.days || []).map((d) => WEEKK[d]).join(',')}`
+    : sc.kind === 'monthly' ? `매달 ${sc.day}일` : sc.kind === 'weekdays' ? '평일' : '매일';
+  return `${when} ${sc.time}`;
+}
+
+async function loadStaff() {
+  try {
+    const d = await api('/api/staff');
+    state.staff = { list: d.staff, avatars: d.avatars, summary: d.summary };
+  } catch (e) { return; }
+  // 근무가 끝나거나 중간 결재가 오면 알림으로 보고
+  state.staff.list.forEach((s) => {
+    const before = prevStaffStatus[s.id];
+    if (['working', 'asking'].includes(before) && ['done', 'partial', 'stopped', 'failed'].includes(s.status)) {
+      toast(`${s.avatar} ${s.name}: ${s.status === 'done' ? '업무를 마쳤습니다' : s.status === 'partial' ? '일부를 빼고 마쳤습니다' : '업무 중 멈췄습니다 — 확인해 주세요'}`,
+        s.status === 'done' ? 'ok' : 'bad', { label: '보기', onClick: () => showTab('staff') });
+    }
+    if (before && before !== 'asking' && s.status === 'asking') {
+      toast(`${s.avatar} ${s.name}: 결재가 필요합니다 — ${s.approval?.question || ''}`.slice(0, 120), 'info', { label: '보기', onClick: () => showTab('staff') });
+    }
+    prevStaffStatus[s.id] = s.status;
+  });
+  renderTeamMini();
+  if (state.tab === 'staff') renderStaff();
+}
+
+// 사이드바 요약 + 메뉴 배지 (결재 대기·확인 필요 수)
+function renderTeamMini() {
+  const { list, summary } = state.staff;
+  $('#tm-total').textContent = `${summary.total || 0}명`;
+  $('#tm-faces').innerHTML = list.slice(0, 6).map((s) =>
+    `<span class="tm-face st-${s.status}" title="${esc(s.name)} · ${esc(STAFF_STATUS[s.status]?.label || '')}">${s.avatar}</span>`).join('')
+    + (list.length > 6 ? `<span class="tm-more">+${list.length - 6}</span>` : '');
+  const parts = [];
+  if (summary.working) parts.push(`<b class="c-blue">근무 중 ${summary.working}</b>`);
+  if (summary.pending) parts.push(`<b class="c-warn">결재 대기 ${summary.pending}</b>`);
+  if (summary.attention) parts.push(`<b class="c-bad">확인 필요 ${summary.attention}</b>`);
+  if (summary.done) parts.push(`<b class="c-ok">완료 ${summary.done}</b>`);
+  $('#tm-stats').innerHTML = parts.join(' · ') || (summary.total ? '모두 대기 중' : '직원을 고용해 업무를 맡겨 보세요');
+  const need = (summary.pending || 0) + (summary.attention || 0);
+  const nb = $('#nav-staff-badge');
+  nb.hidden = !need; nb.textContent = need;
+  $('#team-mini').dataset.tip = `AI 직원 ${summary.total || 0}명${need ? ` · 확인할 일 ${need}건` : ''}`;
+}
+$('#team-mini').onclick = () => showTab('staff');
+
+function renderStaff() {
+  const { list, summary } = state.staff;
+  $('#team-stats').innerHTML = [
+    ['👥', '전체', summary.total], ['⚙️', '근무 중', summary.working], ['📝', '결재 대기', summary.pending],
+    ['⚠️', '확인 필요', summary.attention], ['✅', '완료 보고', summary.done],
+  ].map(([i, l, n]) => `<div class="ts"><i>${i}</i><b>${n || 0}</b><span>${l}</span></div>`).join('');
+  $('#staff-empty').hidden = list.length > 0;
+  const sorted = [...list].sort((a, b) => (STAFF_STATUS[a.status]?.order ?? 9) - (STAFF_STATUS[b.status]?.order ?? 9));
+  const html = sorted.map(staffCard).join('');
+  if (html === state.staffHtml) return;   // 바뀐 게 없으면 다시 그리지 않음 (깜박임 방지)
+  state.staffHtml = html;
+  $('#staff-grid').innerHTML = html;
+  $$('#staff-grid [data-act]').forEach((b) => (b.onclick = () =>
+    staffAction(b.dataset.act, b.closest('[data-sid]').dataset.sid, b.dataset)));
+}
+
+const stepChain = (steps) => `<ol class="sc-chain">${steps.map((st) =>
+  `<li title="${esc(STEP_LABEL[st.type] || st.type)}"><i>${STEP_ICON[st.type] || '•'}</i>${esc(st.name)}</li>`).join('')}</ol>`;
+
+function staffCard(s) {
+  const st = STAFF_STATUS[s.status] || STAFF_STATUS.idle;
+  const t = s.task || {};
+  const last = (s.history || [])[0];
+  const busy = BUSY.includes(s.status);
+  const duties = s.duties || [];
+  const duty = duties.find((d) => d.id === t.duty);
+  let body = '';
+  if (s.status === 'pending') {
+    const vals = Object.entries(t.plan?.values || {});
+    body = `<div class="sc-box approve">
+      <b>📝 결재 요청 · ${esc(t.duty_name || '')}</b>
+      <p>${duty?.verified ? `"${esc(t.note)}" 업무를 <b>오늘 수행할까요?</b>`
+        : `"${esc(t.note)}" 업무를 <b>처음</b> 수행합니다. 순서와 값을 확인하고 승인해 주세요.`}</p>
+      ${stepChain(t.plan?.steps || [])}
+      ${vals.length ? `<ul class="sc-vals">${vals.map(([k, v]) => `<li><span>${esc(k)}</span><b>${esc(v)}</b></li>`).join('')}</ul>` : ''}
+      <p class="sc-meta">승인하면 데이터를 바꾸는 단계까지 실행합니다. 개별 업무가 실패하면 멈추고 물어봅니다.</p>
+      <div class="actions"><button class="primary sm" data-act="approve">✔ 승인하고 시작</button><button class="ghost sm" data-act="reject">반려</button></div>
+    </div>`;
+  } else if (s.status === 'queued') {
+    body = `<div class="sc-box work"><b>🚦 순서를 기다리는 중</b> · ${esc(t.duty_name || '')}
+      <p class="sc-meta">${esc(t.queue_reason || '')} — 끝나면 자동으로 시작합니다 (Excel 업무와 같은 사이트 업무는 한 명씩)</p></div>`;
+  } else if (['working', 'approved', 'asking'].includes(s.status)) {
+    const p = s.progress || { done: 0, total: t.plan?.total || 0 };
+    const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+    const a = s.approval;
+    body = `<div class="sc-box work">
+      <div class="sc-prog"><span style="width:${pct}%"></span></div>
+      <p class="sc-meta"><b>${p.done}/${p.total}단계 · ${pct}%</b> — ${esc(t.duty_name || '')} "${esc(t.note || '')}"</p>
+      ${p.current ? `<p class="sc-now">지금: ${esc(p.current)}</p>` : ''}
+      ${!a && p.last ? `<p class="sc-last">${esc(p.last.trim())}</p>` : ''}
+    </div>
+    ${a ? `<div class="sc-box approve"><b>📝 근무 중 결재 요청</b><p>${esc(a.question)}</p>
+      ${a.preview ? `<pre class="sc-preview">${esc(a.preview)}</pre>` : ''}
+      <div class="actions">${a.options.map((o, i) => `<button class="${i === 0 ? 'primary' : 'ghost'} sm" data-act="answer" data-choice="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>` : ''}`;
+  } else if (['done', 'partial', 'stopped', 'failed'].includes(s.status) && last) {
+    const ai = (last.ai_texts || [])[0];
+    body = `<div class="sc-box report ${s.status === 'done' ? 'done' : 'stopped'}">
+      <b>${s.status === 'done' ? '✅ 완료 보고' : s.status === 'partial' ? '🟡 일부 빠짐' : '⚠️ 문제 보고'} · ${esc(last.duty || '')}</b>
+      <p>${esc(last.summary)}</p>
+      ${(last.steps || []).some((x) => x.status !== 'done') ? `<ul class="sc-steps">${last.steps.map((x) =>
+        `<li>${x.status === 'done' ? '✅' : '❌'} ${esc(x.name)}${x.status !== 'done' ? ` — ${esc(x.message || '')}` : ''}</li>`).join('')}</ul>` : ''}
+      ${ai ? `<details class="sc-ai"><summary>🤖 ${esc(ai.name)} (AI 작성)</summary><div>${esc(ai.text).replace(/\n/g, '<br>')}</div></details>` : ''}
+      ${(last.files || []).length ? `<p class="sc-files">📎 ${last.files.map(relFile).join(', ')}</p>` : ''}
+      <div class="actions"><button class="sm" data-act="ack">확인했습니다</button></div>
+    </div>`;
+  } else if (last) {
+    body = `<p class="sc-recent">최근: ${esc(last.at.slice(5, 16).replace('T', ' '))} · ${esc(last.duty || '')} ${esc(last.summary)}</p>`;
+  }
+  return `<article class="staff-card st-${s.status}" data-sid="${esc(s.id)}">
+    <div class="sc-top">
+      <div class="sc-ava">${s.avatar}</div>
+      <div class="sc-id"><b>${esc(s.name)}</b><small>담당 업무 ${duties.length}개${s.runs ? ` · 근무 ${s.runs}회 · 성공률 <b class="${s.rate >= 80 ? 'c-okd' : s.rate >= 50 ? 'c-warnd' : 'c-badd'}">${s.rate}%</b>` : ''}${s.role ? ` · ${esc(s.role)}` : ''}</small></div>
+      <button class="ghost xs sc-set" data-act="settings" title="설정·담당 업무·해고" aria-label="${esc(s.name)} 설정">⚙</button>
+    </div>
+    <div class="sc-tags">${tag(st.label, st.cls)}
+      ${s.ask_each_time ? '<span class="chip" title="AI 판단이 필요할 때마다 보고받기">🔔 수시 보고</span>' : ''}</div>
+    <ul class="sc-duties">${duties.map((d) => `<li>
+        <span class="sd-name" title="${esc(d.steps.map((x) => `${STEP_ICON[x.type]} ${x.name}`).join('  →  '))}">${esc(d.name)}
+          <small>${d.steps.length}단계 · ${d.verified ? '✔ 검증' : '🎓 첫 근무 전'}${d.schedule?.on ? ` · <b class="c-sched">⏰ ${esc(scheduleText(d.schedule))}</b>` : ''}</small></span>
+        <button class="sm" data-act="assign" data-did="${esc(d.id)}" ${busy ? 'disabled' : ''} title="이 업무 묶음 지시">📋 지시</button>
+        <button class="ghost xs" data-act="schedule" data-did="${esc(d.id)}" title="예약 근무 (정해진 시각에 자동 지시)">⏰</button>
+        <button class="ghost xs" data-act="manual" data-did="${esc(d.id)}" title="매뉴얼">📘</button></li>`).join('')
+      || '<li class="sd-empty">맡은 업무 묶음이 없습니다</li>'}</ul>
+    ${body}
+    <div class="sc-foot">
+      <button class="sm" data-act="talk-assign" ${busy || !duties.length ? 'disabled' : ''} title="말로 일을 시키면 AI가 업무 묶음과 값을 골라 지시 창에 채웁니다">💬 말로 지시</button>
+      <button class="ghost sm" data-act="add-duty" ${busy ? 'disabled' : ''}>＋ 업무 묶음</button>
+      <button class="ghost sm" data-act="history">🗂 기록 ${s.history_count || 0}</button>
+    </div>
+  </article>`;
+}
+
+async function staffAction(act, sid, data = {}) {
+  const s = state.staff.list.find((x) => x.id === sid);
+  try {
+    if (act === 'approve') {
+      await api(`/api/staff/${sid}/approve`, { body: {} });
+      toast(`${s.avatar} ${s.name}: 근무를 시작합니다`, 'ok');
+    } else if (act === 'reject') {
+      await api(`/api/staff/${sid}/reject`, { body: {} });
+      toast(`${s.name}의 업무를 반려했습니다`, 'info');
+    } else if (act === 'answer') {
+      await api(`/api/staff/${sid}/answer`, { body: { choice: data.choice } });
+      toast(`결재했습니다: ${data.choice}`, 'ok');
+    } else if (act === 'ack') {
+      await api(`/api/staff/${sid}/ack`, { body: {} });
+    } else if (act === 'assign') return openAssign(s, data.did);
+    else if (act === 'settings') return openStaffSettings(s);
+    else if (act === 'history') return openStaffHistory(s);
+    else if (act === 'manual') return openStaffManual(s, data.did);
+    else if (act === 'add-duty') return openDutyEditor({ staff: s });
+    else if (act === 'talk-assign') return openTalkAssign(s);
+    else if (act === 'schedule') return openSchedule(s, data.did);
+  } catch (e) { toast(e.message, 'bad'); }
+  loadStaff();
+}
+
+// ---------------- 직원 창 (고용·지시·설정·기록 공통)
+function openStaffModal(title, html) {
+  $('#sm-title').textContent = title;
+  $('#sm-body').innerHTML = html;
+  $('#staff-modal').hidden = false;
+  setTimeout(() => $('#sm-body input:not([type=radio]):not([type=checkbox]), #sm-body select')?.focus(), 50);
+}
+const closeStaffModal = () => ($('#staff-modal').hidden = true);
+$('#sm-close').onclick = closeStaffModal;
+$('#staff-modal').onclick = (e) => { if (e.target.id === 'staff-modal') closeStaffModal(); };
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#staff-modal').hidden) closeStaffModal(); });
+
+const avatarPicker = (cur) => `<div class="ava-pick" role="radiogroup" aria-label="얼굴">${state.staff.avatars.map((a, i) =>
+  `<label><input type="radio" name="ava" value="${a}" ${a === cur || (!cur && i === state.staff.list.length % state.staff.avatars.length) ? 'checked' : ''}><span>${a}</span></label>`).join('')}</div>`;
+const staffOptions = (s = {}) => `
+  <label class="opt"><input type="checkbox" id="sf-daily" ${s.confirm_daily !== false ? 'checked' : ''}><span><b>근무 시작 전에 "오늘 수행할까요?" 묻기</b>
+    <small>끄면 검증이 끝난 업무 묶음은 지시하자마자 바로 근무합니다. 첫 근무는 항상 결재를 받습니다.</small></span></label>
+  <label class="opt"><input type="checkbox" id="sf-each" ${s.ask_each_time ? 'checked' : ''}><span><b>AI 판단이 필요할 때마다 보고받기</b>
+    <small>켜 두면 데이터를 바꾸는 단계마다 멈추고 묻습니다. 끄면 검증된 업무는 질문 없이 끝까지 하고, 개별 업무가 실패하거나 끝나면 보고합니다.</small></span></label>`;
+
+// 고용 창 위쪽: [🎬 녹화한 업무로] / [💬 말로 설명해서]
+const hireModeTabs = (mode) => `<div class="seg hire-seg" role="tablist">
+  <button type="button" class="${mode === 'rec' ? 'on' : ''}" data-hm="rec">🎬 만들어 둔 업무로</button>
+  <button type="button" class="${mode === 'talk' ? 'on' : ''}" data-hm="talk">💬 말로 설명해서</button></div>`;
+function bindHireTabs() {
+  $$('#sm-body [data-hm]').forEach((b) => (b.onclick = () => (b.dataset.hm === 'talk' ? openTalkHire() : openHire())));
+}
+
+// 만들어 둔 업무로 고용: 개별 업무 하나 / 여러 업무를 묶어서(직접 조립)
+async function openHire(preselect = '') {
+  if (!state.staff.avatars.length) await loadStaff();
+  let macros = [];
+  try { macros = (await api('/api/macros')).filter((m) => !m.is_eval); } catch (e) {}
+  if (!macros.length) {
+    openStaffModal('👤 AI 직원 고용', `${hireModeTabs('rec')}<p>녹화로 가르치거나 말로 만든 업무(매크로)가 아직 없습니다.</p><p class="hint">① 녹화 → ② 해석에서 <b>매크로 만들기</b>까지 하거나, 위의 <b>💬 말로 설명해서</b>로 고용하세요.</p>
+      <div class="actions"><button class="ghost" data-go-tab="record">🎬 업무 녹화하러 가기</button><button class="primary" data-hm="talk">💬 말로 설명해서 고용</button></div>`);
+    bindGoTabs($('#sm-body')); bindHireTabs();
+    return;
+  }
+  openStaffModal('👤 AI 직원 고용', `${hireModeTabs('rec')}
+    <div class="form-grid">
+      <label>직원 이름<input id="sf-name" maxlength="20" placeholder="예: 김점검"></label>
+      <label>하는 일 메모<input id="sf-role" maxlength="80" placeholder="(선택) 예: 시장 조사·비교 담당"></label>
+    </div>
+    <div class="vlabel">얼굴</div>${avatarPicker()}
+    <div class="vlabel">맡길 업무</div>
+    <div class="hire-pick">
+      <label class="opt"><input type="radio" name="hk" value="one" checked><span><b>개별 업무 하나</b>
+        <select id="sf-macro">${macros.map((m) => `<option value="${esc(m.id)}" ${m.id === preselect ? 'selected' : ''}>${m.kind === 'excel' ? '📊' : '🌐'} ${esc(m.name || m.id)} · ${m.steps}단계</option>`).join('')}</select></span></label>
+      <label class="opt"><input type="radio" name="hk" value="bundle"><span><b>여러 업무를 묶어서 (업무 묶음)</b>
+        <small>개별 업무 여러 개 + 계산·합치기 + AI에게 시키기 + 팀장 확인 + 결과물을 순서대로 이어 붙입니다. 다음 화면에서 조립합니다.</small></span></label>
+    </div>
+    ${staffOptions()}
+    <p class="hint">담당 업무 묶음은 고용한 뒤에도 직원 카드의 <b>＋ 업무 묶음</b>으로 더 맡길 수 있습니다.</p>
+    <div class="actions"><button class="primary" id="sf-hire">＋ 고용하기</button></div>`);
+  bindGoTabs($('#sm-body')); bindHireTabs();
+  $('#sf-macro').onfocus = () => ($('#sm-body input[name=hk][value=one]').checked = true);
+  const info = () => ({ name: $('#sf-name').value, role: $('#sf-role').value, avatar: $('#sm-body input[name=ava]:checked')?.value,
+    confirm_daily: $('#sf-daily').checked, ask_each_time: $('#sf-each').checked });
+  $('#sf-hire').onclick = async () => {
+    if ($('#sm-body input[name=hk]:checked').value === 'bundle') return openDutyEditor({ hire: info() });
+    try {
+      const s = await api('/api/staff', { body: { macro: $('#sf-macro').value, ...info() } });
+      closeStaffModal();
+      toast(`${s.avatar} ${s.name} 직원을 고용했습니다. 업무를 지시해 보세요`, 'ok');
+      showTab('staff');
+      confetti();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+// ---------------- 💬 말로 설명해서 고용: 설명 → AI 되묻기 → 계획 결재 → 첫 근무(교육) → 결과 확인 → 고용
+state.talk = {};
+const TALK_STEPS = ['설명', '되묻기', '계획 결재', '첫 근무', '결과 확인'];
+const talkProgress = (n) => `<ol class="talk-steps">${TALK_STEPS.map((t, i) =>
+  `<li class="${i < n ? 'done' : i === n ? 'on' : ''}"><b>${i + 1}</b>${t}</li>`).join('')}</ol>`;
+
+async function openTalkHire(keep = false) {
+  if (!state.staff.avatars.length) await loadStaff();
+  if (!keep) state.talk = {};
+  const t = state.talk;
+  const favs = state.favorites || [];
+  const fe = t.forEditor;   // 업무 묶음의 빈 개별 업무를 채우는 중이면 고용 없이 업무만 만든다
+  openStaffModal(fe ? '💬 말로 개별 업무 만들기 (업무 묶음용)' : '👤 AI 직원 고용', `${fe ? '' : hireModeTabs('talk')}${talkProgress(0)}
+    ${state.hasKey ? '' : '<p class="warn">AI가 연결되어 있지 않아 말로 고용하기를 쓸 수 없습니다 (.env에 AI 설정).</p>'}
+    <label>어떤 업무를 맡길까요? <small>평소 말하듯이 설명하세요</small>
+      <textarea id="tk-goal" rows="4" placeholder="예: 매일 아침 그룹웨어 공지사항에서 이번 주에 마감되는 항목만 골라 제목·마감일·담당 부서를 엑셀로 정리해줘">${esc(t.goal || '')}</textarea></label>
+    <label>시작 사이트 주소 <small>즐겨찾기에서 고르거나 직접 입력</small>
+      <input id="tk-url" list="tk-favs" placeholder="https://..." value="${esc(t.url || '')}">
+      <datalist id="tk-favs">${favs.map((f) => `<option value="${esc(f.url)}">${esc(f.name)}</option>`).join('')}</datalist></label>
+    ${fe ? '' : `<div class="form-grid">
+      <label>직원 이름<input id="sf-name" maxlength="20" placeholder="예: 박공지" value="${esc(t.name || '')}"></label>
+      <div><div class="vlabel">얼굴</div>${avatarPicker(t.avatar)}</div>
+    </div>
+    ${staffOptions(t.opts || {})}`}
+    <p class="sm-note">AI가 애매한 부분을 먼저 묻고, 계획을 결재받은 뒤 <b>직접 한 번 해 봅니다(첫 근무)</b>. ${fe ? '결과를 확인하면 그 과정이 개별 업무(매크로)로 저장되어 업무 묶음의 빈칸에 들어갑니다.'
+      : '결과를 확인하고 고용하면 그 과정이 매크로·매뉴얼로 저장되어 다음부터는 같은 방법으로 근무합니다.'}
+      매수·매도·주문·결제·이체 같은 금융 거래는 AI가 누를 수 없게 막혀 있습니다.</p>
+    <div class="actions">${fe ? '<button class="ghost" id="tk-cancel-fe">← 업무 묶음으로 돌아가기</button>' : ''}<span class="spacer"></span><button class="primary" id="tk-next" ${state.hasKey ? '' : 'disabled'}>💬 AI에게 설명하기</button></div>`);
+  bindHireTabs();
+  if (fe) $('#tk-cancel-fe').onclick = () => { state.talk = {}; openDutyEditor({ ...fe.args, restore: fe.ed }); };
+  $('#tk-next').onclick = async (e) => {
+    let url = $('#tk-url').value.trim();
+    if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`;
+    Object.assign(t, { goal: $('#tk-goal').value.trim(), url, name: $('#sf-name')?.value.trim() || '',
+      avatar: $('#sm-body input[name=ava]:checked')?.value,
+      opts: fe ? {} : { confirm_daily: $('#sf-daily').checked, ask_each_time: $('#sf-each').checked } });
+    if (t.goal.length < 5) { toast('업무를 조금 더 자세히 설명해 주세요', 'bad'); return; }
+    if (!/^https?:\/\/\S+$/.test(t.url)) { toast('시작 사이트 주소를 넣어 주세요 (https://...)', 'bad'); return; }
+    e.currentTarget.classList.add('loading'); e.currentTarget.disabled = true;
+    try { t.clar = await api('/api/talk/clarify', { body: { goal: t.goal, url: t.url } }); talkAsk(); }
+    catch (err) { toast(err.message, 'bad'); e.currentTarget.classList.remove('loading'); e.currentTarget.disabled = false; }
+  };
+}
+
+function talkAsk() {
+  const t = state.talk, c = t.clar;
+  openStaffModal('👤 AI 직원 고용 · 되묻기', `${talkProgress(1)}
+    <div class="sm-note"><b>🤖 이렇게 이해했습니다</b><br>${esc(c.understood)}</div>
+    ${c.questions.length ? c.questions.map((q) => `
+      <div class="tk-q" data-q="${esc(q.id)}"><b>${esc(q.question)}</b>
+        <div class="tk-choices">${q.choices.map((ch) => `<label><input type="radio" name="${esc(q.id)}" value="${esc(ch)}" ${ch === q.default ? 'checked' : ''}><span>${esc(ch)}</span></label>`).join('')}
+          <label class="tk-own"><input type="radio" name="${esc(q.id)}" value="__own"><span>직접 입력</span></label></div>
+        <input class="tk-own-text" placeholder="직접 입력" hidden></div>`).join('')
+      : '<p class="hint">더 물어볼 것이 없습니다. 바로 계획을 만들겠습니다.</p>'}
+    ${c.draft_steps.length ? `<details class="tk-draft"><summary>AI가 생각한 처리 순서 (초안)</summary><ol>${c.draft_steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></details>` : ''}
+    <div class="actions"><button class="ghost" id="tk-back">← 설명 고치기</button><button class="primary" id="tk-plan">📝 계획 만들기</button></div>`);
+  $$('#sm-body .tk-q').forEach((box) => $$('input[type=radio]', box).forEach((r) => (r.onchange = () => {
+    const own = $('.tk-own-text', box); own.hidden = r.value !== '__own'; if (!own.hidden) own.focus();
+  })));
+  $('#tk-back').onclick = () => openTalkHire(true);
+  $('#tk-plan').onclick = async (e) => {
+    t.answers = c.questions.map((q) => {
+      const box = $(`#sm-body .tk-q[data-q="${CSS.escape(q.id)}"]`);
+      const v = $('input[type=radio]:checked', box)?.value;
+      return { question: q.question, answer: v === '__own' ? $('.tk-own-text', box).value.trim() : v || q.default };
+    });
+    e.currentTarget.classList.add('loading'); e.currentTarget.disabled = true;
+    try { t.plan = await api('/api/talk/plan', { body: { goal: t.goal, url: t.url, answers: t.answers } }); talkPlan(); }
+    catch (err) { toast(err.message, 'bad'); e.currentTarget.classList.remove('loading'); e.currentTarget.disabled = false; }
+  };
+}
+
+function talkPlan() {
+  const t = state.talk, p = t.plan;
+  openStaffModal('👤 AI 직원 고용 · 계획 결재', `${talkProgress(2)}
+    <div class="sc-box approve"><b>📝 결재 요청: ${esc(p.title)}</b>
+      <p class="hint" style="margin:6px 0">시작 사이트: ${esc(t.url)}</p>
+      <ol class="tk-plan">${p.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
+      ${p.result ? `<p><b>결과물:</b> ${esc(p.result)}</p>` : ''}
+      ${p.caution ? `<p class="c-warn">⚠ ${esc(p.caution)}</p>` : ''}</div>
+    <label>AI 직원에게 줄 업무 지시문 <small>기준 수치가 맞는지 확인하고, 필요하면 고치세요</small>
+      <textarea id="tk-goal2" rows="4">${esc(p.goal)}</textarea></label>
+    <p class="sm-note">승인하면 AI 직원이 <b>창 없이</b> 사이트에서 직접 해 봅니다 (보통 1~3분). 진행 상황이 아래에 실시간으로 보입니다. 이 창을 닫지 마세요.</p>
+    <div class="actions"><button class="ghost" id="tk-back">← 되묻기로</button><button class="primary" id="tk-go">✔ 승인하고 첫 근무 시작</button></div>`);
+  $('#tk-back').onclick = talkAsk;
+  $('#tk-go').onclick = () => { p.goal = $('#tk-goal2').value.trim() || p.goal; talkWork(); };
+}
+
+async function talkWork(loginInfo = null) {
+  const t = state.talk;
+  openStaffModal('👤 AI 직원 고용 · 첫 근무', `${talkProgress(3)}
+    <div class="tk-work"><div class="tk-ava">${t.avatar || '🤖'}</div><div><b>${esc(t.name || 'AI 직원')}</b>이(가) 업무를 해 보는 중입니다…<br><small class="hint">AI가 화면을 보고 한 단계씩 진행합니다</small></div></div>
+    <pre class="log tk-log" id="tk-log"></pre>`);
+  let job;
+  try {
+    const { id } = await api('/api/jobs', { body: { kind: 'agent', goal: t.plan.goal, url: t.url, login: loginInfo } });
+    while (true) {
+      await sleep(1000);
+      job = await api(`/api/jobs/${id}`);
+      const log = $('#tk-log');
+      if (!log) return;   // 창을 닫았으면 그만 (작업은 계속되고 기록은 runs/에 남음)
+      log.textContent = job.log.filter((l) => !l.startsWith('[llm]')).join('\n');
+      log.scrollTop = log.scrollHeight;
+      if (job.status !== 'running') break;
+    }
+  } catch (e) { toast(e.message, 'bad'); return talkPlan(); }
+  t.out = job.result;
+  talkResult();
+}
+
+function talkResult() {
+  const t = state.talk, o = t.out || {};
+  const run = (o.run_dir || '').split(/[\\/]/).pop();
+  const ok = o.status === 'done';
+  const calcs = (o.steps || []).filter((s) => s.action === '계산');
+  openStaffModal(`👤 AI 직원 고용 · ${ok ? '결과 확인' : '첫 근무 결과'}`, `${talkProgress(4)}
+    <div class="sc-box report ${ok ? 'done' : 'stopped'}"><b>${ok ? '✅ 첫 근무를 마쳤습니다' : o.status === 'needs_login' ? '🔐 로그인이 필요합니다'
+      : o.status === 'needs_human' ? '🙋 사람의 도움이 필요합니다' : o.status === 'blocked' ? '⛔ 안전 규칙으로 멈췄습니다'
+      : o.status === 'partial' ? '🟡 목표를 다 이루지 못했습니다' : '⚠️ 끝까지 하지 못했습니다'}</b>
+      <p>${esc(o.message || '결과를 받지 못했습니다.')}</p>
+      ${(o.checklist || []).length ? `<ul class="tk-check">${o.checklist.map((c) => `<li>${c.done === true ? '✅' : '❌'} <b>${esc(c.condition)}</b>${c.how ? ` — ${esc(c.how)}` : ''}</li>`).join('')}</ul>` : ''}
+      ${(o.outputs || []).length ? `<p class="sc-files">📎 ${o.outputs.map((f) => runFile(run, f)).join(', ')}</p>` : ''}</div>
+    ${o.status === 'needs_login' ? `<div class="login-box"><b>🔐 ${esc(o.login_domain || '')} 로그인 정보</b>
+      <div class="form-grid"><label>아이디<input id="tl-user" autocomplete="off"></label><label>비밀번호<input id="tl-pw" type="password" autocomplete="off"></label></div>
+      <label class="check"><input type="checkbox" id="tl-save"> 이 PC에 저장 (Windows 자격 증명 관리자 · 다음 근무부터 입력 안 함)</label>
+      <small class="hint">비밀번호는 AI에게 보내지 않고, AI가 고른 로그인 칸에 프로그램이 직접 넣습니다. 저장하지 않으면 이번 근무에만 씁니다.</small>
+      <div class="actions"><button class="primary sm" id="tl-go">🔐 로그인 정보로 다시 시도</button></div></div>` : ''}
+    ${['needs_login', 'needs_human'].includes(o.status) ? `<p class="sm-note">휴대폰·앱 인증, 간편인증, QR 로그인이면 <b>직접 로그인</b>해 주세요. 한 번 로그인하면 이 사이트의 AI 직원은 로그인된 상태로 근무합니다.
+      <button class="sm" id="tl-window">🔑 로그인 창 열기</button></p>` : ''}
+    ${calcs.length ? `<div class="sm-note"><b>🧮 계산 방법 (팀장 확인)</b><ul>${calcs.flatMap((s) => s.calc.describe || []).map((d) => `<li>${esc(d)}</li>`).join('')}</ul></div>` : ''}
+    ${(o.steps || []).length ? `<details class="tk-draft" ${ok ? '' : 'open'}><summary>한 일 ${o.steps.length}단계 (매크로로 저장될 순서)</summary><ol>${o.steps.map((s) => `<li>${tag(s.action, 'blue')} ${esc(s.description || s.target)}</li>`).join('')}</ol></details>` : ''}
+    ${run ? `<details class="tk-draft"><summary>마지막 화면</summary><img class="fail-shot" src="/files/runs/${encodeURIComponent(run)}/last.jpg" alt="마지막 화면"></details>` : ''}
+    <div class="actions">
+      <button class="ghost" id="tk-retry">↩ 설명 보완해서 다시</button>
+      ${ok ? (t.forEditor ? '<button class="primary" id="tk-hire">📥 이 업무를 업무 묶음에 넣기</button>' : '<button class="primary" id="tk-hire">👤 이대로 고용 (검증 완료)</button>')
+    : '<button class="primary" id="tk-again">↻ 같은 계획으로 다시 시도</button>'}
+    </div>
+    ${ok ? `<p class="hint">${t.forEditor ? '지금 한 과정이 개별 업무(매크로)·매뉴얼로 저장되어 업무 묶음의 빈 단계에 들어갑니다.'
+    : '고용하면 지금 한 과정이 매크로·매뉴얼로 저장되고, 다음 근무부터는 AI 없이 같은 방법으로 빠르게 일합니다.'}</p>` : ''}`);
+  $('#tk-retry').onclick = () => openTalkHire(true);
+  if ($('#tl-go')) $('#tl-go').onclick = () => {
+    const user = $('#tl-user').value.trim(), password = $('#tl-pw').value;
+    if (!user || !password) { toast('아이디와 비밀번호를 넣어 주세요', 'bad'); return; }
+    talkWork({ user, password, save: $('#tl-save').checked, domain: o.login_domain });
+  };
+  if ($('#tl-window')) $('#tl-window').onclick = async () => { if (await openLoginWindow(t.url)) talkWork(); };
+  if (!ok) { $('#tk-again').onclick = () => talkWork(); return; }
+  $('#tk-hire').onclick = async (e) => {
+    e.currentTarget.classList.add('loading'); e.currentTarget.disabled = true;
+    if (t.forEditor) {   // 업무 묶음의 빈 단계 채우기: 업무만 저장하고 조립 편집기로 돌아감
+      try {
+        const m = await api('/api/talk/save', { body: { run_dir: o.run_dir, plan: t.plan } });
+        const fe = t.forEditor;
+        const st = fe.ed.steps[fe.i];
+        if (st) { st.macro = m.id; delete st.missing; }
+        state.talk = {};
+        toast(`개별 업무 '${m.name}'을(를) 만들어 업무 묶음에 넣었습니다`, 'ok');
+        openDutyEditor({ ...fe.args, restore: fe.ed, newMacro: m });
+      } catch (err) { toast(err.message, 'bad'); e.currentTarget.classList.remove('loading'); e.currentTarget.disabled = false; }
+      return;
+    }
+    try {
+      const s = await api('/api/talk/hire', { body: { run_dir: o.run_dir, plan: t.plan, name: t.name || t.plan.title + ' 담당',
+        avatar: t.avatar, role: t.plan.title, ...(t.opts || {}) } });
+      closeStaffModal();
+      toast(`${s.avatar} ${s.name} 직원을 고용했습니다 (검증 완료)`, 'ok');
+      showTab('staff'); confetti();
+    } catch (err) { toast(err.message, 'bad'); e.currentTarget.classList.remove('loading'); e.currentTarget.disabled = false; }
+  };
+}
+
+// ---------------- 로그인 (A: 로그인 기억 창 / B: 아이디·비밀번호)
+// 업무 지시 창의 로그인 칸: 저장돼 있으면 입력 없이, 아니면 입력 + '이 PC에 저장' 선택
+function loginFields(vars) {
+  const lv = vars.filter((v) => v.type === 'login');
+  if (!lv.length) return '';
+  const dom = lv[0].domain;
+  if (lv.every((v) => v.saved)) {
+    return `<p class="sm-note">🔐 <b>${esc(dom)}</b> 로그인 정보가 이 PC(Windows 자격 증명 관리자)에 저장되어 있어 따로 입력하지 않습니다.
+      <a href="#" id="lg-forget">저장한 정보 지우기</a></p>`;
+  }
+  return `<div class="login-box"><b>🔐 ${esc(dom)} 로그인</b>
+    <div class="form-grid"><label>아이디<input data-av="아이디" autocomplete="off"></label>
+      <label>비밀번호<input data-av="비밀번호" type="password" autocomplete="off"></label></div>
+    <label class="check"><input type="checkbox" id="lg-save"> 이 PC에 저장 (Windows 자격 증명 관리자 · 다음부터 입력 안 함)</label>
+    <small class="hint">저장하지 않으면 이번 근무에만 쓰고 지웁니다. 비밀번호는 AI에게 보내지 않습니다.</small></div>`;
+}
+document.addEventListener('click', async (e) => {
+  if (e.target.id !== 'lg-forget') return;
+  e.preventDefault();
+  const dom = $('#sm-body .sm-note b')?.textContent;
+  await api('/api/login/forget', { body: { domain: dom } }).catch(() => {});
+  toast(`${dom} 로그인 정보를 지웠습니다`, 'info');
+  closeStaffModal();
+});
+
+async function openLoginWindow(url) {
+  toast('로그인 창을 엽니다. 직접 로그인(앱 인증 등)한 뒤 그 창을 닫으면 기억합니다', 'info');
+  try {
+    const { id } = await api('/api/jobs', { body: { kind: 'login', url } });
+    while (true) {
+      await sleep(1500);
+      const job = await api(`/api/jobs/${id}`);
+      if (job.status !== 'running') {
+        toast(job.status === 'done' ? '로그인을 기억했습니다. 이 사이트의 AI 직원은 로그인된 상태로 근무합니다' : '로그인 창을 열지 못했습니다', job.status === 'done' ? 'ok' : 'bad');
+        return job.status === 'done';
+      }
+    }
+  } catch (e) { toast(e.message, 'bad'); return false; }
+}
+
+async function openStaffManual(s, did) {
+  try {
+    const { html } = await api(`/api/staff/${s.id}/manual${did ? `?duty=${encodeURIComponent(did)}` : ''}`);
+    openStaffModal(`📘 ${s.avatar} ${s.name} 업무 매뉴얼`, `<div class="manual-view staff-manual">${html}</div>`);
+  } catch (e) { toast(e.message, 'bad'); }
+}
+
+$('#staff-hire').onclick = () => openHire();
+$('#staff-hire2').onclick = () => openHire();
+$('#hire-from-run').onclick = () => openHire($('#macro-select').value);
+
+function bindGoTabs(root = document) {
+  $$('[data-go-tab]', root).forEach((b) => (b.onclick = (e) => { e.preventDefault(); closeStaffModal(); showTab(b.dataset.goTab); }));
+}
+bindGoTabs();
+
+// ---------------- ⏰ 예약 근무: 매일·평일·매주·매달 정해진 시각에 기본값으로 업무 지시 (결재 방식은 직원 설정대로)
+function openSchedule(s, did) {
+  const d = s.duties.find((x) => x.id === did);
+  const sc = d.schedule?.on ? d.schedule : { on: false, kind: 'weekdays', time: '09:00', days: [0], day: 1 };
+  openStaffModal(`⏰ ${s.avatar} ${s.name} · ${d.name} 예약 근무`, `
+    <label class="opt"><input type="checkbox" id="sc-on" ${sc.on ? 'checked' : ''}><span><b>정해진 시각에 자동으로 근무 지시</b>
+      <small>관리 프로그램이 켜져 있을 때만 동작합니다. 꺼져 있다가 켜지면 그날 시각이 지난 근무를 바로 지시합니다.</small></span></label>
+    <div class="form-grid">
+      <label>반복<select id="sc-kind">${[['daily', '매일'], ['weekdays', '평일 (월~금)'], ['weekly', '매주 (요일 고르기)'], ['monthly', '매달 (날짜 고르기)']]
+        .map(([v, l]) => `<option value="${v}" ${v === sc.kind ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>시각<input id="sc-time" type="time" value="${esc(sc.time)}"></label>
+    </div>
+    <div id="sc-week" class="sc-week" ${sc.kind === 'weekly' ? '' : 'hidden'}>${[...WEEKK].map((w, i) =>
+      `<label><input type="checkbox" value="${i}" ${(sc.days || []).includes(i) ? 'checked' : ''}><span>${w}</span></label>`).join('')}</div>
+    <label id="sc-day-box" ${sc.kind === 'monthly' ? '' : 'hidden'}>날짜 <small>31처럼 그달에 없는 날이면 마지막 날에</small><input id="sc-day" type="number" min="1" max="31" value="${esc(sc.day || 1)}"></label>
+    <p class="sm-note">예약 시각이 되면 <b>지시 창의 기본값</b>(날짜 규칙·녹화 때 파일 등)으로 지시합니다.
+      ${s.confirm_daily !== false || !d.verified ? '이 직원은 <b>"오늘 수행할까요?" 결재</b>를 올립니다.' : '이 직원은 결재 없이 <b>바로 근무</b>합니다.'}
+      매번 입력하는 값(비밀번호 등)이 있으면 근무하지 못하고 알려 드립니다 (로그인 정보는 저장해 두면 됨).</p>
+    <div class="actions"><span class="spacer"></span><button class="primary" id="sc-save">저장</button></div>`);
+  $('#sc-kind').onchange = (e) => { $('#sc-week').hidden = e.target.value !== 'weekly'; $('#sc-day-box').hidden = e.target.value !== 'monthly'; };
+  $('#sc-save').onclick = async () => {
+    const schedule = { on: $('#sc-on').checked, kind: $('#sc-kind').value, time: $('#sc-time').value,
+      days: $$('#sc-week input:checked').map((c) => +c.value), day: +$('#sc-day').value };
+    try {
+      await api(`/api/staff/${s.id}/duties/${encodeURIComponent(did)}/schedule`, { method: 'PUT', body: { schedule } });
+      closeStaffModal();
+      toast(schedule.on ? `예약했습니다: ${scheduleText(schedule)}` : '예약 근무를 껐습니다', 'ok');
+      loadStaff();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+// ---------------- 💬 말로 지시: 팀장의 말 → AI가 업무 묶음·값을 골라 지시 창에 미리 채움 (결재는 팀장이 확인 후 올림)
+function openTalkAssign(s, keepText = '') {
+  const ex = s.duties.slice(0, 2).map((d) => `"${d.name}, 이번 달 것으로 해 줘"`).join(' · ');
+  openStaffModal(`💬 ${s.avatar} ${s.name}에게 말로 지시`, `
+    <p class="hint">맡은 업무: ${s.duties.map((d) => `<b>${esc(d.name)}</b>`).join(', ')}</p>
+    <label>무슨 일을 시킬까요?<textarea id="ta-text" rows="3" placeholder="예: ${esc(ex)}">${esc(keepText)}</textarea></label>
+    <p class="sm-note">AI가 어느 업무 묶음인지 고르고, 말씀하신 값(날짜·파일 등)만 채워서 <b>지시 창에 미리 넣어 드립니다</b>. 확인하고 고친 뒤 결재를 올리세요.
+      비밀번호는 AI가 채우지 않습니다.</p>
+    <div class="actions"><span class="spacer"></span><button class="primary" id="ta-go" ${state.hasKey ? '' : 'disabled'}>🤖 AI가 정리하기</button></div>`);
+  $('#ta-text').focus();
+  $('#ta-text').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#ta-go').click(); };
+  $('#ta-go').onclick = async (e) => {
+    const text = $('#ta-text').value.trim();
+    if (text.length < 2) { toast('무엇을 시킬지 적어 주세요', 'bad'); return; }
+    const b = e.currentTarget; b.classList.add('loading'); b.disabled = true;
+    try {
+      const r = await api(`/api/staff/${s.id}/interpret`, { body: { text } });
+      if (!r.duty) {
+        toast(r.message || '맞는 업무 묶음을 찾지 못했습니다', 'bad');
+        b.classList.remove('loading'); b.disabled = false;
+        return;
+      }
+      openAssign(s, r.duty, { ...r, text });
+    } catch (err) { toast(err.message, 'bad'); b.classList.remove('loading'); b.disabled = false; }
+  };
+}
+
+// ---------------- 📋 업무 지시: 업무 묶음의 개별 업무마다 값 정하기 (앞 단계 결과로 채워지는 입력 파일은 자동)
+async function openAssign(s, did, prefill = null) {
+  did = did || s.duties[0]?.id;
+  let f;
+  try { f = await api(`/api/staff/${s.id}/duties/${encodeURIComponent(did)}/form`); }
+  catch (e) { toast(`업무 묶음을 열지 못했습니다: ${e.message}`, 'bad'); return; }
+  const d = f.duty;
+  const fileOpts = (v, files) => {
+    const list = files.some((x) => x.path === v.default) || !v.default ? files : [{ path: v.default, name: `${v.default.split('/').pop()} (녹화 때 파일)`, match: null }, ...files];
+    return list.map((x) => `<option value="${esc(x.path)}" ${x.path === v.default ? 'selected' : ''}>${x.match === true ? '✓ ' : x.match === false ? '✗ ' : ''}${esc(x.name)}</option>`).join('');
+  };
+  const approval = !d.verified ? '첫 근무라서 <b>팀장님 결재 후</b> 시작합니다.'
+    : s.confirm_daily ? '<b>"오늘 수행할까요?"</b> 결재 후 시작합니다.' : '결재 없이 <b>바로 근무를 시작</b>합니다.';
+  const runs = f.runs.map((r) => {
+    const vars = r.variables.filter((v) => v.type !== 'login');
+    const body = loginFields(r.variables) + (vars.length ? `<div class="var-grid">${vars.map((v) => v.type === 'file' ? `
+        <label class="span-all">${esc(v.name)} <small>✓ = 녹화 때와 같은 양식</small><select data-av="${esc(v.name)}">${fileOpts(v, r.files)}</select></label>` : `
+        <label>${esc(v.name)} <small>${esc(v.description || '')}</small>
+          <input data-av="${esc(v.name)}" type="${v.secret ? 'password' : 'text'}" value="${v.secret ? '' : esc(v.default ?? '')}" placeholder="${v.secret ? '매번 입력 (저장 안 함)' : ''}"></label>`).join('')}</div>` : '');
+    return body ? `<fieldset class="as-step" data-step="${esc(r.step)}"><legend>▶ ${esc(r.name)} <small>${r.kind === 'excel' ? '📊' : '🌐'} ${r.steps}단계</small></legend>${body}</fieldset>` : '';
+  }).join('');
+  openStaffModal(`📋 ${s.avatar} ${s.name}에게 업무 지시`, `
+    ${prefill ? `<div class="ta-ai"><b>🤖 말씀을 이렇게 정리했습니다</b> <small>"${esc(prefill.text)}"</small>
+      ${prefill.message ? `<p>${esc(prefill.message)}</p>` : ''}
+      ${(prefill.unclear || []).length ? `<ul class="ed-notes">${prefill.unclear.map((u) => `<li>${esc(u)}</li>`).join('')}</ul>` : ''}
+      <small class="hint">AI가 채운 값은 <span class="ai-filled-chip">노란색</span>으로 표시됩니다. 확인하고 고쳐 주세요.
+        <a href="#" id="ta-redo">← 다시 말하기</a></small></div>` : ''}
+    <p class="hint">업무 묶음: <b>${esc(d.name)}</b></p>
+    ${stepChain(d.steps)}
+    <label>무슨 일인가요? <small>보고·기록에 남습니다</small><input id="as-note" maxlength="100" placeholder="예: 이번 주 비교 보고"></label>
+    ${runs || '<p class="hint">따로 정할 값이 없는 업무 묶음입니다.</p>'}
+    <p class="sm-note">${approval} 직원은 <b>창 없이(숨김)</b> 근무하고, 개별 업무가 실패하면 멈추고 묻고, 끝나면 보고합니다.</p>
+    <div class="actions"><button class="primary" id="as-go">${!d.verified || s.confirm_daily ? '📝 결재 올리기' : '▶ 바로 근무 시작'}</button></div>`);
+  if (prefill) {   // AI가 정리한 값 미리 채우기
+    $('#as-note').value = prefill.note || '';
+    Object.entries(prefill.values || {}).forEach(([stid, kv]) => {
+      const fs = $(`#sm-body fieldset[data-step="${CSS.escape(stid)}"]`);
+      if (!fs) return;
+      Object.entries(kv).forEach(([k, v]) => {
+        const el = $(`[data-av="${CSS.escape(k)}"]`, fs);
+        if (!el) return;
+        if (el.tagName === 'SELECT' && ![...el.options].some((o) => o.value === v)) {
+          el.insertAdjacentHTML('afterbegin', `<option value="${esc(v)}">${esc(v.split('/').pop())}</option>`);
+        }
+        el.value = v;
+        el.classList.add('ai-filled');
+        el.addEventListener('input', () => el.classList.remove('ai-filled'), { once: true });
+      });
+    });
+    $('#ta-redo').onclick = (e) => { e.preventDefault(); openTalkAssign(s, prefill.text); };
+  }
+  $('#as-go').onclick = async () => {
+    const values = {};
+    $$('#sm-body fieldset[data-step]').forEach((fs) => {
+      values[fs.dataset.step] = {};
+      $$('[data-av]', fs).forEach((i) => (values[fs.dataset.step][i.dataset.av] = i.value));
+    });
+    try {
+      const r = await api(`/api/staff/${s.id}/assign`, { body: { duty: d.id, values, note: $('#as-note').value, save_login: $('#lg-save')?.checked } });
+      closeStaffModal();
+      toast(r.status === 'pending' ? `결재 요청이 올라왔습니다 — ${s.name} 카드에서 승인하세요` : `${s.avatar} ${s.name}: 근무를 시작합니다`, 'ok');
+      loadStaff();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+// ---------------- ⚙ 설정: 이름·얼굴·결재 방식 + 담당 업무 묶음 관리 + 해고
+function openStaffSettings(s) {
+  openStaffModal(`⚙ ${s.avatar} ${s.name} 설정`, `
+    <div class="form-grid">
+      <label>직원 이름<input id="ss-name" maxlength="20" value="${esc(s.name)}"></label>
+      <label>하는 일 메모<input id="ss-role" maxlength="80" value="${esc(s.role || '')}"></label>
+    </div>
+    <div class="vlabel">얼굴</div>${avatarPicker(s.avatar)}
+    ${staffOptions(s)}
+    <div class="vlabel">담당 업무 묶음 <small class="hint">단계를 고치면 다시 첫 근무 결재를 받습니다</small></div>
+    <ul class="ss-duties">${s.duties.map((d) => `<li><b>${esc(d.name)}</b><small>${d.steps.map((x) => STEP_ICON[x.type]).join(' → ')} · ${d.verified ? '✔ 검증' : '🎓 첫 근무 전'}</small>
+      <button class="ghost xs" data-ed="${esc(d.id)}">✏ 고치기</button><button class="ghost xs danger" data-rm="${esc(d.id)}">✕ 빼기</button></li>`).join('')}</ul>
+    <button class="ghost sm" id="ss-add">＋ 업무 묶음 추가</button>
+    <p class="hint">고용일 ${esc(s.hired.slice(0, 10))}</p>
+    <div class="actions"><button class="ghost danger" id="ss-fire">해고</button><span class="spacer"></span><button class="primary" id="ss-save">저장</button></div>`);
+  $$('#sm-body [data-ed]').forEach((b) => (b.onclick = () => openDutyEditor({ staff: s, duty: s.duties.find((d) => d.id === b.dataset.ed) })));
+  $$('#sm-body [data-rm]').forEach((b) => (b.onclick = async () => {
+    if (!b.classList.contains('confirm')) { b.classList.add('confirm'); b.textContent = '정말 뺄까요? 한 번 더'; return; }
+    try { await api(`/api/staff/${s.id}/duties/${encodeURIComponent(b.dataset.rm)}`, { method: 'DELETE' }); toast('업무 묶음을 뺐습니다 (개별 업무 매크로는 남아 있습니다)', 'info'); await loadStaff(); openStaffSettings(state.staff.list.find((x) => x.id === s.id)); }
+    catch (e) { toast(e.message, 'bad'); }
+  }));
+  $('#ss-add').onclick = () => openDutyEditor({ staff: s });
+  $('#ss-save').onclick = async () => {
+    try {
+      await api(`/api/staff/${s.id}/settings`, { body: {
+        name: $('#ss-name').value, role: $('#ss-role').value, avatar: $('#sm-body input[name=ava]:checked')?.value,
+        confirm_daily: $('#sf-daily').checked, ask_each_time: $('#sf-each').checked } });
+      closeStaffModal(); toast('설정을 저장했습니다', 'ok'); loadStaff();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  $('#ss-fire').onclick = (e) => {
+    const b = e.currentTarget;
+    if (!b.classList.contains('confirm')) {   // 한 번 더 눌러야 해고
+      b.classList.add('confirm');
+      b.textContent = '정말 해고할까요? (업무 기록은 보관됩니다) — 한 번 더 누르기';
+      return;
+    }
+    api(`/api/staff/${s.id}/fire`, { body: {} })
+      .then(() => { closeStaffModal(); toast(`${s.name} 직원을 해고했습니다. 맡던 업무 기록은 그대로 남아 있습니다`, 'info'); loadStaff(); })
+      .catch((err) => toast(err.message, 'bad'));
+  };
+}
+
+// 근무 시간 보기 좋게 (초 → "1분 20초")
+const fmtSec = (n) => (n == null ? '-' : n < 60 ? `${n}초` : `${Math.floor(n / 60)}분${n % 60 ? ` ${n % 60}초` : ''}`);
+const rateCls = (r) => (r == null ? '' : r >= 80 ? 'ok' : r >= 50 ? 'warn' : 'bad');
+
+async function openStaffHistory(s, view = 'log', dutyFilter = '') {
+  let full;
+  try { full = await api(`/api/staff/${s.id}`); } catch (e) { toast(e.message, 'bad'); return; }
+  const RES = { done: ['완료', 'ok'], partial: ['일부 빠짐', 'warn'], stopped: ['멈춤', 'bad'], failed: ['실패', 'bad'], rejected: ['반려', ''] };
+  const st = full.stats, a = st.all;
+  const dutyName = (id) => full.duties.find((d) => d.id === id)?.name;
+  const hist = (full.history || []).filter((h) => !dutyFilter || h.duty_id === dutyFilter || (!h.duty_id && h.duty === dutyName(dutyFilter)));
+  const files = st.files.filter((f) => !dutyFilter || f.duty === dutyName(dutyFilter));
+  const top = `
+    <div class="hs-tiles">
+      <div class="hs-tile"><span>근무</span><b>${a.runs}회</b><small>반려 ${a.rejected}회</small></div>
+      <div class="hs-tile ${rateCls(a.rate)}"><span>성공률</span><b>${a.rate == null ? '-' : `${a.rate}%`}</b><small>완료 ${a.done} · 일부 ${a.partial} · 문제 ${a.problem}</small></div>
+      <div class="hs-tile"><span>평균 근무 시간</span><b>${fmtSec(a.avg_sec)}</b><small>시작 → 끝</small></div>
+      <div class="hs-tile"><span>최근 결과</span><div class="hs-trend">${st.trend.map((r) => `<i class="t-${r}" title="${esc(RES[r]?.[0] || r)}"></i>`).join('') || '<small>아직 없음</small>'}</div><small>왼쪽이 오래된 것</small></div>
+    </div>
+    ${st.duties.length > 1 || st.duties.some((d) => d.runs) ? `<div class="table-wrap"><table class="hs-duties"><thead><tr><th>업무 묶음</th><th class="num">근무</th><th class="num">성공률</th><th class="num">평균 시간</th><th>마지막</th></tr></thead><tbody>
+      ${st.duties.map((d) => `<tr class="${dutyFilter === d.id ? 'on' : ''}" data-df="${esc(d.id)}" title="누르면 이 업무 묶음만 보기"><td><b>${esc(d.name)}</b> ${d.verified ? '<small>✔ 검증</small>' : '<small>🎓 첫 근무 전</small>'}</td>
+        <td class="num">${d.runs}</td><td class="num">${d.rate == null ? '-' : `<span class="tag ${rateCls(d.rate)}">${d.rate}%</span>`}</td>
+        <td class="num">${fmtSec(d.avg_sec)}</td><td>${d.last ? esc(d.last.replace('T', ' ').slice(5, 16)) : '-'}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    <div class="hs-bar">
+      <div class="seg hire-seg hs-seg"><button type="button" class="${view === 'log' ? 'on' : ''}" data-v="log">🗂 근무 기록 ${hist.length}</button>
+        <button type="button" class="${view === 'files' ? 'on' : ''}" data-v="files">📎 결과 파일 ${files.length}</button></div>
+      ${dutyFilter ? `<span class="chip">${esc(dutyName(dutyFilter) || '')}만 보는 중 <a href="#" data-df="">✕</a></span>` : ''}
+    </div>`;
+  const body = view === 'files'
+    ? (files.length ? `<ul class="hs-files">${files.map((f) => `<li>${tag(...(RES[f.result] || [f.result, '']))} ${relFile(f.path)}
+        <small>${esc(f.at.replace('T', ' ').slice(0, 16))} · ${esc(f.duty)}${f.note && f.note !== f.duty ? ` "${esc(f.note)}"` : ''}</small></li>`).join('')}</ul>`
+      : '<p class="hint">아직 결과 파일이 없습니다.</p>')
+    : (hist.length ? `<ul class="sh-list">${hist.map((h) => `
+    <li><div class="sh-head">${tag(...(RES[h.result] || [h.result, '']))}<b>${esc(h.duty || '')}</b> ${esc(h.note && h.note !== h.duty ? `"${h.note}"` : '')}<small>${h.duration != null ? `${fmtSec(h.duration)} · ` : ''}${esc(h.at.replace('T', ' ').slice(0, 16))}</small></div>
+      <p>${esc(h.summary)}</p>
+      ${(h.steps || []).length ? `<ul class="sc-steps">${h.steps.map((x) => `<li>${x.status === 'done' ? '✅' : '❌'} ${STEP_ICON[x.type] || ''} ${esc(x.name)} <small>${esc(x.message || '')}</small></li>`).join('')}</ul>` : ''}
+      ${Object.keys(h.values || {}).length ? `<p class="sh-vals">${Object.entries(h.values).map(([k, v]) => `${esc(k)}: <b>${esc(v)}</b>`).join(' · ')}</p>` : ''}
+      ${(h.ai_texts || []).map((a) => `<details class="sc-ai"><summary>🤖 ${esc(a.name)} (AI 작성)</summary><div>${esc(a.text).replace(/\n/g, '<br>')}</div></details>`).join('')}
+      ${(h.files || []).length ? `<p class="sc-files">📎 ${h.files.map(relFile).join(', ')}</p>` : ''}
+      ${h.downloads?.length ? `<p class="sc-files">📎 ${h.downloads.map((x) => runFile(h.run, x)).join(', ')}</p>` : ''}</li>`).join('')}</ul>`
+    : '<p class="hint">아직 업무 기록이 없습니다.</p>');
+  openStaffModal(`🗂 ${s.avatar} ${s.name} 업무 이력`, top + body);
+  $$('#sm-body [data-v]').forEach((b) => (b.onclick = () => openStaffHistory(s, b.dataset.v, dutyFilter)));
+  $$('#sm-body [data-df]').forEach((el) => (el.onclick = (e) => {
+    e.preventDefault();
+    const id = el.dataset.df;
+    openStaffHistory(s, view, id === dutyFilter ? '' : id);   // 같은 묶음을 다시 누르면 전체
+  }));
+}
+
+// ---------------- 🧩 업무 묶음 직접 조립 (고용할 때 / 업무 묶음 추가·고치기)
+const CALC_TPL = {
+  append: '앞 단계 표들 이어 붙이기', group: '묶어서 통계 (합계·평균·개수)', pivot: '가로 비교표 (줄 × 칸)',
+  filter: '조건으로 거르기', sort: '정렬·상위 N개', json: '직접 쓰기 (계산 계획 JSON)',
+};
+const STAT_OPTS = [['sum', '합계'], ['mean', '평균'], ['min', '최솟값'], ['max', '최댓값'], ['count', '개수'], ['last', '마지막 값']];
+const CMP_OPTS = [['>=', '이상'], ['<=', '이하'], ['>', '초과'], ['<', '미만'], ['==', '같음'], ['!=', '다름'], ['between', '사이(최소,최대)'], ['contains', '포함'], ['in', '중 하나(쉼표로)']];
+const opt = (list, cur) => list.map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`).join('');
+const csv = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
+const numOr = (v) => (v !== '' && !Number.isNaN(Number(v)) ? Number(v) : v);
+
+// 계산 단계: 고른 방식과 칸 → 계산 계획
+function calcPlan(st, steps) {
+  const u = st.ui || {};
+  const nameOf = (id) => steps.find((x) => x.id === id)?.name || id;
+  switch (u.tpl) {
+    case 'append': return [{ op: 'append', tables: (u.tables || []).map(nameOf), source_as: u.source_as || '출처' }];
+    case 'group': return [{ op: 'group', by: csv(u.by), stats: [{ column: u.column, stat: u.stat || 'sum', as: u.as || `${u.column}_${u.stat || 'sum'}` }] }];
+    case 'pivot': return [{ op: 'pivot', index: u.index, columns: u.columns, values: u.values, stat: u.stat || 'mean' }];
+    case 'filter': {
+      const v = ['between', 'in'].includes(u.cmp) ? csv(u.value).map(numOr) : numOr(u.value);
+      return [{ op: 'filter', column: u.column, cmp: u.cmp || '>=', value: v }];
+    }
+    case 'sort': return [{ op: 'sort', by: u.by, desc: !!u.desc }, ...(Number(u.n) > 0 ? [{ op: 'top', n: Number(u.n) }] : [])];
+    default: return st.plan || [];
+  }
+}
+
+// AI 초안의 계산 계획 → 조립 화면의 계산 방식 칸 (도구 하나짜리면 그 방식으로, 아니면 '직접 쓰기')
+function planToUi(plan, steps) {
+  const p = plan || [];
+  const idOf = (name) => steps.find((x) => x.name === name)?.id || name;
+  const a = p[0] || {};
+  if (p.length === 1 && a.op === 'append') return { tpl: 'append', tables: (a.tables || []).map(idOf), source_as: a.source_as || '출처' };
+  if (p.length === 1 && a.op === 'group' && (a.stats || []).length === 1) {
+    const st = a.stats[0];
+    return { tpl: 'group', by: (a.by || []).join(', '), column: st.column, stat: st.stat, as: st.as };
+  }
+  if (p.length === 1 && a.op === 'pivot') return { tpl: 'pivot', index: a.index, columns: a.columns, values: a.values, stat: a.stat || 'mean' };
+  if (p.length === 1 && a.op === 'filter') return { tpl: 'filter', column: a.column, cmp: a.cmp, value: Array.isArray(a.value) ? a.value.join(',') : a.value };
+  if (p.length && p.length <= 2 && a.op === 'sort' && (p.length === 1 || p[1].op === 'top')) return { tpl: 'sort', by: a.by, desc: !!a.desc, n: p[1]?.n || 0 };
+  return { tpl: p.length ? 'json' : 'append' };
+}
+
+function openDutyEditor({ hire = null, staff: s = null, duty = null, restore = null, newMacro = null }) {
+  const args = { hire, staff: s, duty };
+  const ed = state.ed = restore || {
+    name: duty?.name || '',
+    steps: JSON.parse(JSON.stringify(duty?.steps || [])).map((x) => (x.type === 'calc' && !x.ui ? { ...x, ui: { tpl: 'json' } } : x)),
+  };
+  if (newMacro && ed.macros && !ed.macros.some((m) => m.id === newMacro.id)) ed.macros.push({ id: newMacro.id, name: newMacro.name, kind: 'web', file_vars: [] });
+  const nextId = () => `s${Math.max(0, ...ed.steps.map((x) => Number(String(x.id).replace(/\D/g, '')) || 0)) + 1}`;
+  // 매크로 목록이 오면 다시 그린다 (그 사이에 입력한 값은 먼저 저장해서 지워지지 않게)
+  api('/api/macros').then((ms) => { sync(); ed.macros = ms.filter((m) => !m.is_eval); draw(); }).catch(() => { sync(); ed.macros = []; draw(); });
+
+  function sync() {   // 화면의 입력값 → ed
+    ed.name = $('#ed-name')?.value ?? ed.name;
+    $$('#sm-body .ed-step').forEach((box) => {
+      const st = ed.steps[+box.dataset.i];
+      if (!st) return;
+      const v = (k) => $(`[data-k="${k}"]`, box);
+      st.name = v('name')?.value || st.name;
+      if (st.type === 'run') {
+        st.macro = v('macro')?.value; st.input_from = v('input_from')?.value || undefined;
+        const m = (ed.macros || []).find((x) => x.id === st.macro);   // 이름을 안 바꿨으면 고른 업무 이름으로
+        if (m && /^개별 업무 실행( \d+)?$/.test(st.name)) st.name = (m.name || m.id).slice(0, 40);
+      }
+      if (st.type === 'calc') {
+        st.input = v('input')?.value || '';
+        st.ui = { tpl: v('tpl')?.value || 'json' };
+        $$('[data-u]', box).forEach((el) => {
+          if (el.type === 'checkbox' && el.dataset.multi) (st.ui[el.dataset.u] ||= []).push(...(el.checked ? [el.value] : []));
+          else st.ui[el.dataset.u] = el.type === 'checkbox' ? el.checked : el.value;
+        });
+        if (st.ui.tpl === 'json') { try { st.plan = JSON.parse(v('plan')?.value || '[]'); } catch (e) { st.planError = true; } }
+        else st.plan = calcPlan(st, ed.steps);
+      }
+      if (st.type === 'ai') { st.instruction = v('instruction')?.value || ''; st.inputs = $$('[data-k="inputs"]:checked', box).map((c) => c.value); }
+      if (st.type === 'approve') st.message = v('message')?.value || '';
+      if (st.type === 'output') { st.kind = v('kind')?.value || 'excel'; st.include = $$('[data-k="include"]:checked', box).map((c) => c.value); }
+    });
+  }
+  const prior = (i) => ed.steps.slice(0, i);
+  const checks = (k, i, cur = []) => prior(i).map((p) => `<label class="ed-chk"><input type="checkbox" data-k="${k}" value="${esc(p.id)}" ${cur.includes(p.id) ? 'checked' : ''}>${STEP_ICON[p.type]} ${esc(p.name)}</label>`).join('') || '<span class="hint">앞 단계가 없습니다</span>';
+  const ucheck = (k, i, cur = []) => prior(i).map((p) => `<label class="ed-chk"><input type="checkbox" data-u="${k}" data-multi="1" value="${esc(p.id)}" ${cur.includes(p.id) ? 'checked' : ''}>${STEP_ICON[p.type]} ${esc(p.name)}</label>`).join('') || '<span class="hint">앞 단계가 없습니다</span>';
+
+  function stepBody(st, i) {
+    const u = st.ui || {};
+    if (st.type === 'run') {
+      const m = (ed.macros || []).find((x) => x.id === st.macro);
+      const miss = !st.macro && st.missing ? `<div class="ed-missing"><div>⚠ <b>아직 없는 개별 업무</b>: ${esc(st.missing)}</div>
+        <div class="actions"><button class="sm" data-talk-make>💬 말로 만들기 (AI가 직접 해 봄)</button><button class="ghost sm" data-go-tab="record">🎬 녹화하러 가기</button></div>
+        <small class="hint">녹화로 만들었으면 아래에서 그 업무를 고르세요.</small></div>` : '';
+      return `${miss}<label>실행할 개별 업무<select data-k="macro"><option value="">— 고르기 —</option>${(ed.macros || []).map((x) =>
+        `<option value="${esc(x.id)}" ${x.id === st.macro ? 'selected' : ''}>${x.kind === 'excel' ? '📊' : '🌐'} ${esc(x.name || x.id)}</option>`).join('')}</select></label>
+        ${m?.file_vars?.length && i > 0 ? `<label>입력 파일 (${esc(m.file_vars[0])})<select data-k="input_from"><option value="">근무 지시 때 직접 고름</option>${prior(i).map((p) =>
+          `<option value="${esc(p.id)}" ${p.id === st.input_from ? 'selected' : ''}>🔗 앞 단계 '${esc(p.name)}' 결과 파일 사용</option>`).join('')}</select></label>` : ''}`;
+    }
+    if (st.type === 'calc') {
+      const tpl = u.tpl || 'append';
+      const f = {
+        append: `<div class="vlabel">이어 붙일 표</div><div>${ucheck('tables', i, u.tables)}</div>
+          <label>어느 표에서 왔는지 적을 열 이름<input data-u="source_as" value="${esc(u.source_as || '출처')}"></label>`,
+        group: `<div class="form-grid"><label>묶을 기준 열 (쉼표로 여러 개)<input data-u="by" value="${esc(u.by || '')}" placeholder="예: 품목"></label>
+          <label>계산할 열<input data-u="column" value="${esc(u.column || '')}" placeholder="예: 가격"></label>
+          <label>방식<select data-u="stat">${opt(STAT_OPTS, u.stat || 'sum')}</select></label>
+          <label>결과 열 이름<input data-u="as" value="${esc(u.as || '')}" placeholder="예: 평균가격"></label></div>`,
+        pivot: `<div class="form-grid"><label>줄(세로) 기준 열<input data-u="index" value="${esc(u.index || '')}" placeholder="예: 품목"></label>
+          <label>칸(가로) 기준 열<input data-u="columns" value="${esc(u.columns || '')}" placeholder="예: 출처"></label>
+          <label>채울 값 열<input data-u="values" value="${esc(u.values || '')}" placeholder="예: 가격"></label>
+          <label>방식<select data-u="stat">${opt(STAT_OPTS, u.stat || 'mean')}</select></label></div>`,
+        filter: `<div class="form-grid"><label>열<input data-u="column" value="${esc(u.column || '')}"></label>
+          <label>조건<select data-u="cmp">${opt(CMP_OPTS, u.cmp || '>=')}</select></label>
+          <label class="span2">값<input data-u="value" value="${esc(u.value ?? '')}" placeholder="예: 100 / 사이: -3,3 / 중 하나: A,B"></label></div>`,
+        sort: `<div class="form-grid"><label>정렬할 열<input data-u="by" value="${esc(u.by || '')}"></label>
+          <label>위에서 몇 개 (0=전부)<input data-u="n" type="number" min="0" value="${esc(u.n || 0)}"></label>
+          <label class="check"><input type="checkbox" data-u="desc" ${u.desc ? 'checked' : ''}> 큰 것부터</label></div>`,
+        json: `<label>계산 계획 (JSON)<textarea data-k="plan" rows="4" spellcheck="false">${esc(JSON.stringify(st.plan || [], null, 1))}</textarea></label>`,
+      }[tpl];
+      return `<div class="form-grid"><label>계산할 표 (주 표)<select data-k="input"><option value="">— 앞 단계 고르기 —</option>${prior(i).map((p) =>
+          `<option value="${esc(p.id)}" ${p.id === st.input ? 'selected' : ''}>${STEP_ICON[p.type]} ${esc(p.name)}</option>`).join('')}</select></label>
+        <label>계산 방식<select data-k="tpl">${Object.entries(CALC_TPL).map(([k, l]) => `<option value="${k}" ${k === tpl ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+        ${f}<p class="hint">열 이름은 앞 단계 결과 표의 머리글과 같게 씁니다. 틀리면 근무 때 그 단계에서 멈추고 알려 줍니다.</p>`;
+    }
+    if (st.type === 'ai') {
+      return `<label>AI에게 시킬 일<textarea data-k="instruction" rows="3" placeholder="예: 비교표를 보고 가장 싼 곳과 가격 차이가 큰 품목을 정리하고, 구매 제안을 3줄로 써줘">${esc(st.instruction || '')}</textarea></label>
+        <div class="vlabel">AI에게 보여 줄 앞 단계 결과</div><div>${checks('inputs', i, st.inputs || prior(i).map((p) => p.id))}</div>
+        <p class="hint">AI는 앞 단계 결과의 숫자만 근거로 쓰고, 추측은 (추정)으로 표시합니다. 결과에는 'AI 작성'이 붙습니다.</p>`;
+    }
+    if (st.type === 'approve') return `<label>팀장님께 물을 말<input data-k="message" value="${esc(st.message || '여기까지 결과를 확인하고 계속할까요?')}"></label>`;
+    if (st.type === 'output') {
+      return `<label>결과물 형태<select data-k="kind">${opt([['excel', '엑셀 (표마다 시트 + AI 글 시트)'], ['pdf', 'PDF 보고서'], ['both', '엑셀 + PDF']], st.kind || 'excel')}</select></label>
+        <div class="vlabel">넣을 단계 결과</div><div>${checks('include', i, st.include || prior(i).map((p) => p.id))}</div>`;
+    }
+    return '';
+  }
+
+  function draw() {
+    const title = duty ? `🧩 업무 묶음 고치기 · ${duty.name}` : hire ? '🧩 업무 묶음 조립 (고용)' : `🧩 ${s.avatar} ${s.name}에게 업무 묶음 추가`;
+    openStaffModal(title, `
+      <div class="ed-ai"><b>🤖 말로 설명해서 초안 만들기</b>
+        <textarea id="ed-desc" rows="3" placeholder="예: 매주 A몰·B몰·C몰에서 사무용품 가격을 모아 품목별로 비교하고, 가장 싼 곳과 가격 차이가 큰 품목을 정리해서 엑셀과 PDF로 보고해줘">${esc(ed.desc || '')}</textarea>
+        <div class="actions"><button class="sm" id="ed-plan" ${state.hasKey ? '' : 'disabled'}>🤖 AI가 단계로 나누기</button>
+          <span class="hint">만들어 둔 개별 업무 중 맞는 것을 고르고, 없는 업무는 빈칸으로 표시합니다. 아래 단계는 초안으로 바뀝니다.</span></div>
+        ${(ed.notes || []).length ? `<ul class="ed-notes">${ed.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}</div>
+      <label>업무 묶음 이름<input id="ed-name" maxlength="40" value="${esc(ed.name)}" placeholder="예: 시장 상품별 비교 (매주)"></label>
+      <div class="ed-steps">${ed.steps.map((st, i) => `
+        <div class="ed-step" data-i="${i}">
+          <div class="ed-head"><b class="ed-no">${i + 1}</b><span class="ed-type">${STEP_ICON[st.type]} ${STEP_LABEL[st.type]}</span>
+            <input data-k="name" value="${esc(st.name)}" maxlength="40" aria-label="단계 이름">
+            <button class="ghost xs" data-mv="-1" ${i ? '' : 'disabled'} title="위로">↑</button><button class="ghost xs" data-mv="1" ${i < ed.steps.length - 1 ? '' : 'disabled'} title="아래로">↓</button>
+            <button class="ghost xs danger" data-del title="이 단계 빼기">✕</button></div>
+          <div class="ed-body">${stepBody(st, i)}</div>
+        </div>`).join('') || '<p class="hint">아래 버튼으로 단계를 추가하세요. 보통 ▶ 개별 업무 여러 개 → 🧮 계산·합치기 → 🤖 AI에게 시키기 → 📦 결과물 순서입니다.</p>'}</div>
+      <div class="ed-add">${Object.keys(STEP_ICON).map((t) => `<button class="ghost sm" data-add="${t}">＋ ${STEP_ICON[t]} ${STEP_LABEL[t]}</button>`).join('')}</div>
+      <p class="sm-note">단계는 위에서부터 차례로 실행되고, 각 단계는 앞 단계의 결과(표·파일·글)를 쓸 수 있습니다. 처음 맡기는 업무 묶음은 첫 근무 때 팀장 결재를 받습니다.</p>
+      <div class="actions">${hire ? '<button class="ghost" id="ed-back">← 고용 정보로</button>' : ''}<span class="spacer"></span><button class="primary" id="ed-save">${hire ? '＋ 이 업무 묶음으로 고용' : '저장'}</button></div>`);
+    $$('#sm-body [data-add]').forEach((b) => (b.onclick = () => {
+      sync();
+      const t = b.dataset.add, n = ed.steps.filter((x) => x.type === t).length + 1;
+      ed.steps.push({ id: nextId(), type: t, name: `${STEP_LABEL[t]}${n > 1 ? ` ${n}` : ''}`, ...(t === 'calc' ? { ui: { tpl: 'append' } } : {}) });
+      draw();
+      $('#sm-body .ed-step:last-child')?.scrollIntoView({ block: 'nearest' });
+    }));
+    $$('#sm-body .ed-step').forEach((box) => {
+      const i = +box.dataset.i;
+      $$('[data-mv]', box).forEach((b) => (b.onclick = () => { sync(); const j = i + +b.dataset.mv; [ed.steps[i], ed.steps[j]] = [ed.steps[j], ed.steps[i]]; draw(); }));
+      $('[data-del]', box).onclick = () => { sync(); ed.steps.splice(i, 1); draw(); };
+      $$('[data-k="macro"], [data-k="tpl"]', box).forEach((el) => (el.onchange = () => { sync(); draw(); }));
+    });
+    if ($('#ed-back')) $('#ed-back').onclick = () => openHire();
+    bindGoTabs($('#sm-body'));
+    // 🤖 말로 설명 → AI가 단계로 나눈 초안
+    $('#ed-plan').onclick = async (e) => {
+      sync();
+      ed.desc = $('#ed-desc').value.trim();
+      if (ed.desc.length < 5) { toast('업무 묶음을 조금 더 자세히 설명해 주세요', 'bad'); return; }
+      const btn = e.currentTarget;
+      btn.classList.add('loading'); btn.disabled = true;
+      try {
+        const d = await api('/api/duty/plan', { body: { description: ed.desc } });
+        ed.name = d.name;
+        ed.steps = d.steps.map((x) => (x.type === 'calc' ? { ...x, ui: planToUi(x.plan, d.steps) } : x));
+        ed.notes = [...(d.missing ? [`아직 없는 개별 업무가 ${d.missing}개 있습니다. 빈 단계에서 '말로 만들기'나 녹화로 채우세요.`] : []), ...d.notes];
+        toast(`AI가 ${d.steps.length}단계 초안을 만들었습니다. 확인하고 고쳐서 저장하세요`, 'ok');
+        draw();
+      } catch (err) { toast(err.message, 'bad'); btn.classList.remove('loading'); btn.disabled = false; }
+    };
+    // 빈 개별 업무 → 말로 만들기 (만든 뒤 이 편집기로 돌아옴)
+    $$('#sm-body [data-talk-make]').forEach((b) => (b.onclick = () => {
+      sync();
+      const i = +b.closest('.ed-step').dataset.i;
+      state.talk = { forEditor: { args, ed, i }, goal: ed.steps[i].missing || '' };
+      openTalkHire(true);
+    }));
+    $('#ed-save').onclick = async (e) => {
+      sync();
+      if (ed.steps.some((x) => x.planError)) { toast('계산 계획(JSON) 모양이 잘못되었습니다', 'bad'); ed.steps.forEach((x) => delete x.planError); return; }
+      const body = { duty: { name: ed.name, steps: ed.steps } };
+      e.currentTarget.classList.add('loading');
+      try {
+        if (hire) {
+          const r = await api('/api/staff', { body: { ...hire, ...body } });
+          toast(`${r.avatar} ${r.name} 직원을 고용했습니다 (업무 묶음: ${ed.name})`, 'ok'); confetti();
+        } else if (duty) {
+          await api(`/api/staff/${s.id}/duties/${encodeURIComponent(duty.id)}`, { method: 'PUT', body });
+          toast('업무 묶음을 고쳤습니다', 'ok');
+        } else {
+          await api(`/api/staff/${s.id}/duties`, { body });
+          toast(`${s.name}에게 업무 묶음 '${ed.name}'을(를) 맡겼습니다`, 'ok');
+        }
+        closeStaffModal(); showTab('staff'); loadStaff();
+      } catch (err) { toast(err.message, 'bad'); }
+      e.currentTarget?.classList.remove('loading');
+    };
+  }
+  draw();
+}
+
+// 근무 중이거나 결재 대기가 있으면 자주, 아니면 가끔 새로 고침
+(function staffLoop() {
+  loadStaff().finally(() => {
+    const active = state.staff.list.some((s) => ['working', 'approved', 'asking', 'queued'].includes(s.status));
+    setTimeout(staffLoop, active ? 2000 : 8000);
+  });
+})();
 
 // ================================================================ 시작
 

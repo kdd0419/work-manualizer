@@ -22,10 +22,15 @@ AI가 그 과정을 해석해 (1) 업무 매뉴얼과 (2) 다시 실행 가능�
 - 엑셀 녹화/재실행: 실제 Microsoft Excel을 pywin32(COM)로 조작 (Windows + Excel 필요, → docs/decisions/004)
   - recorder/excel_com.py 한 곳에 Excel 연동 코드를 모은다. 녹화는 0.5초마다 상태를 비교하는 방식
 - AI 해석: analyzer/llm_client.py 한 곳에서만 호출. 연결 방식은 .env로 고른다 (코드 수정 없이)
+  gemini(google-genai) / claude(anthropic SDK, 유료, 기본 claude-opus-5-5) / openai(사내 AI, urllib). 관리 화면 ⚙에서 바꾸면 .env가 바뀜
   - gemini: Google Gemini API 무료 등급 (SDK: google-genai) — 시험·개발용
   - openai: OpenAI 호환 API — 사내 AI 게이트웨이·사내 설치 모델 (표준 라이브러리 urllib, 추가 패키지 없음)
+  - ollama: 내 PC AI — Ollama의 OpenAI 호환 주소(OLLAMA_BASE_URL, 기본 localhost:11434/v1)로 openai와 같은 코드 사용.
+    키 없음·외부 전송 아님. 프로그램이 Ollama를 설치하지 않는다(사용자가 직접 설치). 상태는 /api/ai/ollama
   - 모델 이름은 .env의 LLM_MODEL로 정하고 코드에 하드코딩하지 않는다
   - 요청 횟수 제한이 있으므로 요청을 묶어 보내고, 429·5xx 오류는 기다렸다 재시도한다
+- 배포: 배포_일반용_묶기.bat(인터넷 PC·GitHub) / 배포_폐쇄망용_묶기.bat(휴대용 Python·Chromium 포함). 두 묶음 모두 .env·녹화·직원 기록 제외.
+  .ps1은 UTF-8 BOM, .bat은 CRLF로 저장 (Windows PowerShell 5.1·cmd 한글 깨짐 방지)
 - 사용자 화면: Flask(app/server.py) + HTML/CSS/JS(app/static/), 프레임워크 없이. start.bat로 실행 (→ docs/decisions/003)
 
 ## 폴더 구조
@@ -34,6 +39,10 @@ recorder/      녹화기
 analyzer/      AI 해석 (단계 의미, 변수 인식, 판단 기준 질문, 매뉴얼 생성)
                overview.py 업무·화면 개요 / review.py 매뉴얼 수정 검토(코드+AI)
                assistant.py 매뉴얼 질의응답 / edit.py 말로 고치기(변경안→시험 실행→적용)
+               talk.py 말로 업무 만들기(되묻기·계획) / duty_plan.py 말로 설명 → 업무 묶음 초안
+runner/        + agent.py AI 직접 조작 · collect.py 화면 표 읽기 · calc.py 계산 도구 상자 · safety.py 금융 거래 차단
+               login.py 로그인 기억·자격 증명 · duty.py 업무 묶음 근무
+app/staff.py   AI 직원(업무 묶음 담당자) 저장·상태 — docs/decisions/008
 runner/        매크로 재실행
 app/           관리 화면 (Flask API + 정적 HTML)
 eval/          평가 스크립트와 시나리오
