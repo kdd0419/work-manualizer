@@ -4,7 +4,7 @@
 ### Python ###
 # Byte-compiled / optimized / DLL files
 __pycache__/
-*.py[cod]
+*.py[co]
 *$py.class
 
 # C extensions
@@ -18,7 +18,7 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
+# lib/
 lib64/
 parts/
 sdist/
@@ -197,9 +197,9 @@ chains/*.json
 staff/
 # AI 직원 로그인 기억 (사이트별 브라우저 저장 공간 — 로그인 쿠키가 들어 있으므로 절대 공유 금지)
 profiles/
-# 폐쇄망용 묶음을 푼 PC에만 있는 실행 파일 폴더
-python/
-browsers/
+# # 폐쇄망용 묶음을 푼 PC에만 있는 실행 파일 폴더
+# python/
+# browsers/
 # 📚 매뉴얼 관리의 부서 목록·배정 (회사·PC별 설정)
 manual_library.json
 # 부서 매뉴얼 포털 데이터 (DB·올린 매뉴얼·비밀 키) — 절대 공유 금지
