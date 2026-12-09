@@ -25,7 +25,11 @@ def group_screens(data: dict, events: dict) -> list[dict]:
     screens: list[dict] = []
     for s in data["steps"]:
         ex = s.get("excel")
-        if ex is not None:
+        win = s.get("window")
+        if win is not None:   # 창 녹화: 창(대화상자) 제목별
+            key = f"창:{win.get('title', '')}"
+            title = win.get("title") or win.get("app") or s["target"]
+        elif ex is not None:
             if ex.get("op") in ("open", "save"):
                 key = "파일" if ex.get("op") == "open" else "저장"
                 title = s["target"] if ex.get("op") == "open" else "결과 파일"
@@ -73,7 +77,8 @@ def _ask_ai(data: dict, screens: list[dict], rec_dir: Path, prompt_version: str)
         if sc["screenshot"] and (rec_dir / sc["screenshot"]).exists():
             images.append((f"[화면 key={sc['key']} 스크린샷]", rec_dir / sc["screenshot"]))
     prompt = fill_prompt(load_prompt("overview", prompt_version), RECORDING_NAME=data.get("recording_name", ""),
-                         KIND="엑셀 파일 작업" if data.get("kind") == "excel" else "웹 사이트 작업", SCREENS=view)
+                         KIND={"excel": "엑셀 파일 작업", "window": f"PC 프로그램({data.get('app', '')}) 작업"}.get(
+                             data.get("kind"), "웹 사이트 작업"), SCREENS=view)
     res = generate_json(prompt, images)
     return res if isinstance(res, dict) else {}
 

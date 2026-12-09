@@ -214,23 +214,44 @@ def sort_table(ws, col: int, desc: bool = False) -> None:
 _dpi_set = False
 
 
-def capture_window(hwnd: int, path: Path, max_width: int = 1600, quality: int = 70) -> bool:
-    """창 하나를 캡처해 JPEG로 저장한다 (다른 창에 가려져 있어도 됨)."""
+def set_dpi_aware() -> None:
+    """화면 배율(125%, 150%)에서도 창 위치·크기를 실제 화소로 읽도록 (한 번만)."""
     global _dpi_set
-    import win32gui
-    import win32ui
-    from PIL import Image
-    if not _dpi_set:   # 화면 배율(125%, 150%)에서도 창 크기를 정확히 읽도록
+    if not _dpi_set:
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:
             pass
         _dpi_set = True
+
+
+def dpi_scale(hwnd: int) -> float:
+    """화면 배율을 모르는 옛 프로그램 창의 배율 (모니터 배율 ÷ 창이 아는 배율). 보통 프로그램은 1.
+
+    이런 창은 PrintWindow로 찍으면 원래(100%) 크기로 그려지므로, 사진을 잘라 내고 클릭 위치도 이 값으로 나눠야 한다.
+    """
+    try:
+        u = ctypes.windll.user32
+        win_dpi = u.GetDpiForWindow(hwnd)
+        mon = u.MonitorFromWindow(hwnd, 2)   # MONITOR_DEFAULTTONEAREST
+        x, y = ctypes.c_uint(), ctypes.c_uint()
+        ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(x), ctypes.byref(y))
+        return x.value / win_dpi if win_dpi and x.value else 1.0
+    except Exception:
+        return 1.0
+
+
+def grab_window(hwnd: int):
+    """창 하나의 화면을 PIL 이미지로 (다른 창에 가려져 있어도 그 창만 찍힘). 실패하면 None."""
+    import win32gui
+    import win32ui
+    from PIL import Image
+    set_dpi_aware()
     try:
         left, top, right, bottom = win32gui.GetWindowRect(hwnd)
         w, h = right - left, bottom - top
         if w <= 0 or h <= 0:
-            return False
+            return None
         hdc = win32gui.GetWindowDC(hwnd)
         mfc = win32ui.CreateDCFromHandle(hdc)
         sdc = mfc.CreateCompatibleDC()
@@ -245,10 +266,28 @@ def capture_window(hwnd: int, path: Path, max_width: int = 1600, quality: int = 
         sdc.DeleteDC()
         mfc.DeleteDC()
         win32gui.ReleaseDC(hwnd, hdc)
-        if img.width > max_width:
-            img = img.resize((max_width, round(img.height * max_width / img.width)))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        img.save(path, "JPEG", quality=quality)
+        s = dpi_scale(hwnd)
+        if s > 1.01:   # 옛 프로그램: 왼쪽 위에 100% 크기로만 그려짐 → 그 부분만
+            img = img.crop((0, 0, max(1, round(w / s)), max(1, round(h / s))))
+        return img
+    except Exception:
+        return None
+
+
+def save_jpeg(img, path: Path, max_width: int = 1600, quality: int = 70) -> None:
+    if img.width > max_width:
+        img = img.resize((max_width, round(img.height * max_width / img.width)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path, "JPEG", quality=quality)
+
+
+def capture_window(hwnd: int, path: Path, max_width: int = 1600, quality: int = 70) -> bool:
+    """창 하나를 캡처해 JPEG로 저장한다 (다른 창에 가려져 있어도 됨)."""
+    img = grab_window(hwnd)
+    if img is None:
+        return False
+    try:
+        save_jpeg(img, path, max_width, quality)
         return True
     except Exception:
         return False

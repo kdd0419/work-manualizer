@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>부서 매뉴얼 포털</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+  <link rel="stylesheet" href="/static/portal.css">
+</head>
+<body>
+  <!-- 처음 실행: 전체 관리자 만들기 -->
+  <section class="auth" id="view-setup" hidden>
+    <form class="auth-card" id="setup-form" autocomplete="off">
+      <div class="brand"><span class="brand-mark">🏢</span><div><b>부서 매뉴얼 포털</b><small>처음 설정</small></div></div>
+      <h1>전체 관리자 계정 만들기</h1>
+      <p class="muted">처음 한 번만 합니다. 이 계정으로 부서를 만들고 부서 관리자를 지정합니다.</p>
+      <label>아이디<input id="su-user" required maxlength="30" placeholder="영문·숫자 3자 이상 (예: admin)"></label>
+      <label>이름<input id="su-name" required maxlength="30" placeholder="예: 홍길동"></label>
+      <label>비밀번호<input id="su-pw" type="password" required minlength="8" placeholder="8자 이상, 글자+숫자"></label>
+      <label>비밀번호 확인<input id="su-pw2" type="password" required minlength="8"></label>
+      <button class="primary wide" type="submit">만들기</button>
+      <p class="err" id="su-err"></p>
+    </form>
+  </section>
+
+  <!-- 로그인 -->
+  <section class="auth" id="view-login" hidden>
+    <form class="auth-card" id="login-form">
+      <div class="brand"><span class="brand-mark">🏢</span><div><b>부서 매뉴얼 포털</b><small>부서원만 그 부서 매뉴얼을 봅니다</small></div></div>
+      <h1>로그인</h1>
+      <label>아이디<input id="li-user" required autocomplete="username"></label>
+      <label>비밀번호<input id="li-pw" type="password" required autocomplete="current-password"></label>
+      <button class="primary wide" type="submit">로그인</button>
+      <p class="err" id="li-err"></p>
+      <p class="muted small">계정이 없거나 비밀번호를 잊었으면 부서 관리자에게 요청하세요.</p>
+    </form>
+  </section>
+
+  <!-- 로그인 뒤 -->
+  <div class="shell" id="view-app" hidden>
+    <header class="top">
+      <div class="brand"><span class="brand-mark">🏢</span><div><b>부서 매뉴얼 포털</b><small id="top-dept"></small></div></div>
+      <nav class="tabs" id="tabs">
+        <button data-view="manuals" class="on">📘 부서 매뉴얼</button>
+        <button data-view="users" data-roles="admin manager">👥 사용자</button>
+        <button data-view="depts" data-roles="admin">🏢 부서</button>
+        <button data-view="audit" data-roles="admin manager">🧾 기록</button>
+      </nav>
+      <div class="me">
+        <span class="me-chip" id="me-chip"></span>
+        <button class="ghost sm" id="btn-pw" type="button">비밀번호 변경</button>
+        <button class="ghost sm" id="btn-logout" type="button">로그아웃</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="view" id="view-manuals">
+        <!-- 목록 -->
+        <div id="mn-list-box">
+          <div class="card">
+            <div class="card-head"><h2 id="mn-title">부서 매뉴얼</h2>
+              <select id="mn-dept-filter" hidden aria-label="부서"></select>
+              <span class="spacer"></span>
+              <input class="search" id="mn-q" type="search" placeholder="🔍 제목·내용 검색" aria-label="매뉴얼 검색">
+              <button class="primary" id="btn-upload" type="button">⬆ 매뉴얼 올리기</button></div>
+            <p class="muted small" id="mn-help">같은 부서 사람이면 누구나 올리고 고칠 수 있습니다. 고칠 때마다 이전 버전이 보관됩니다.</p>
+            <div class="mn-grid" id="mn-grid"></div>
+            <div class="empty-card" id="mn-empty" hidden>
+              <div class="big">📘</div>
+              <p class="muted" id="mn-empty-text"></p>
+              <p class="muted small">올릴 파일은 개인 업무 도우미의 매뉴얼 화면에서 <b>📦 공유용 내보내기</b>로 받습니다. PDF도 올릴 수 있습니다.</p>
+            </div>
+          </div>
+        </div>
+        <!-- 매뉴얼 하나 -->
+        <div id="mn-detail-box" hidden>
+          <div class="card">
+            <div class="detail-head">
+              <button class="ghost sm" id="mn-back" type="button">← 목록</button>
+              <div class="dh-title"><h2 id="md-title"></h2><p class="muted small" id="md-meta"></p></div>
+              <div class="dh-actions" id="md-actions"></div>
+            </div>
+            <div id="md-edit" hidden>
+              <label>제목<input id="ed-title" maxlength="100"></label>
+              <label>매뉴얼 글 <small class="muted">(마크다운: <code>## 제목</code>, <code>1. 단계</code>, <code>- 항목</code>, <code>**굵게**</code>. 사진 줄 <code>![…](images/…)</code>은 지우지 않으면 그대로 남습니다)</small>
+                <textarea id="ed-md" spellcheck="false"></textarea></label>
+              <label>무엇을 고쳤나요? <small class="muted">(선택 — 버전 기록에 남음)</small><input id="ed-note" maxlength="200" placeholder="예: 3단계 메뉴 이름 변경"></label>
+              <p class="note" id="ed-conflict" hidden></p>
+              <div class="actions"><button class="ghost" id="ed-cancel" type="button">취소</button>
+                <button class="ghost" id="ed-reload" type="button" hidden>최신 내용 불러오기</button>
+                <button class="primary" id="ed-save" type="button">저장 (새 버전)</button></div>
+            </div>
+            <article class="manual" id="md-body"></article>
+            <iframe class="pdf-frame" id="md-pdf" hidden title="PDF 미리보기"></iframe>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-users" hidden>
+        <div class="card">
+          <div class="card-head"><h2 id="users-title">사용자</h2><span class="spacer"></span>
+            <button class="primary sm" id="btn-user-add" type="button">+ 사용자 추가</button></div>
+          <div class="filters">
+            <input type="search" id="uf-q" placeholder="🔍 이름·아이디" aria-label="사용자 검색">
+            <select id="uf-dept" aria-label="부서"></select>
+            <select id="uf-role" aria-label="역할"><option value="">모든 역할</option><option value="admin">전체 관리자</option>
+              <option value="manager">부서 관리자</option><option value="member">부서원</option></select>
+            <select id="uf-state" aria-label="상태"><option value="">모든 상태</option><option value="on">사용 중</option>
+              <option value="pw">비밀번호 변경 전</option><option value="off">사용 중지</option></select>
+            <span class="muted small" id="uf-count"></span>
+          </div>
+          <div class="table-wrap"><table id="users-table"><thead><tr>
+            <th>이름</th><th>아이디</th><th>부서</th><th>역할</th><th>상태</th><th>마지막 로그인</th><th></th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-depts" hidden>
+        <div class="card">
+          <div class="card-head"><h2>부서</h2><span class="spacer"></span>
+            <form class="inline" id="dept-form"><input id="dept-name" maxlength="30" placeholder="새 부서 이름 (예: 인사팀)" aria-label="새 부서 이름">
+              <button class="primary sm" type="submit">+ 부서 추가</button></form></div>
+          <div class="table-wrap"><table id="depts-table"><thead><tr>
+            <th>부서</th><th>부서 관리자</th><th class="num">사용자</th><th class="num">매뉴얼</th><th>만든 날</th><th></th></tr></thead><tbody></tbody></table></div>
+          <p class="muted small">부서 관리자는 👥 사용자 화면에서 사용자의 역할을 '부서 관리자'로 바꿔 지정합니다.</p>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>🗄 포털 데이터 백업</h2></div>
+          <p class="muted">DB(계정·부서·기록)와 올린 매뉴얼 전부를 파일 하나로 받습니다. 정기적으로 받아 안전한 곳에 보관하세요.<br>
+            <small>되살리기: 포털을 끄고 데이터 폴더(portal_data)에 백업 안의 portal.db·manuals 폴더를 넣은 뒤 다시 켭니다. 받은 파일에는 모든 부서의 매뉴얼이 들어 있으니 관리에 주의하세요.</small></p>
+          <div class="actions-row"><a class="button primary-link" id="btn-backup" href="/api/admin/backup">⬇ 백업 받기</a></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-audit" hidden>
+        <div class="card">
+          <div class="card-head"><h2>기록</h2><span class="muted small" id="audit-note"></span><span class="spacer"></span>
+            <a class="button" id="audit-csv" href="#">⬇ 엑셀(CSV)로 받기</a></div>
+          <div class="filters">
+            <input type="search" id="af-q" placeholder="🔍 사람·매뉴얼·내용" aria-label="기록 검색">
+            <select id="af-action" aria-label="종류"></select>
+            <select id="af-dept" aria-label="부서" hidden></select>
+            <label class="inline-date">부터<input type="date" id="af-from"></label>
+            <label class="inline-date">까지<input type="date" id="af-to"></label>
+            <button class="ghost sm" id="af-reset" type="button">조건 지우기</button>
+          </div>
+          <div class="table-wrap"><table id="audit-table"><thead><tr>
+            <th>때</th><th>누가</th><th>부서</th><th>무엇을</th><th>대상</th><th>내용</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 창 -->
+  <div class="modal" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-box">
+      <div class="modal-head"><h3 id="modal-title"></h3><button class="x" id="modal-x" type="button" aria-label="닫기">✕</button></div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script src="/static/portal.js"></script>
+</body>
+</html>

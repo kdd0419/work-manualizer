@@ -1,0 +1,16 @@
+# 부서 매뉴얼 포털만 Docker로 실행한다 (개인 업무 도우미는 Windows PC에서 start.bat).
+#   docker compose up -d --build     → http://localhost:8100
+#   docker compose down              → 끄기 (데이터는 portal-data 볼륨에 남음)
+# 주의: Docker Desktop은 회사 규모에 따라 업무용 사용이 유료일 수 있습니다. Docker 없이 포털시작.bat으로도 실행됩니다.
+services:
+  portal:
+    build:
+      context: .
+      dockerfile: portal/Dockerfile
+    ports:
+      - "8100:8100"
+    volumes:
+      - portal-data:/data
+    restart: unless-stopped
+volumes:
+  portal-data:

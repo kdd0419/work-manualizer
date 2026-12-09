@@ -160,6 +160,8 @@ def make_macro(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
     if not steps_path.exists():
         raise FileNotFoundError("steps.json이 없습니다. 먼저 analyzer.interpret를 실행하세요.")
     data = read_json(steps_path)
+    if data.get("kind") == "window":
+        raise ValueError("창 녹화(PC 프로그램)는 화면 위치 기준이라 자동 실행 매크로를 만들 수 없습니다. 매뉴얼만 만드세요.")
     events = read_json(rec_dir / "events.json")
     recorded_on = date.fromisoformat(events["started_at"][:10])
     steps = data["steps"]

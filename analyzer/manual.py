@@ -51,6 +51,24 @@ def _rule_based(data: dict, answers: list[dict]) -> dict:
             "criteria": [f"{a['question']} → {a['answer']}" for a in answers],
             "exceptions": [],
         }
+    if data.get("kind") == "window":
+        app = data.get("app") or "업무 프로그램"
+        nameless = [str(s["step"]) for s in steps if not s.get("window", {}).get("named", True)]
+        cautions = ["화면 녹화로 만든 매뉴얼입니다. 자동 실행(매크로)은 지원하지 않으니 순서를 보고 직접 따라 하세요."]
+        if nameless:
+            cautions.append(f"{', '.join(nameless)}단계는 누른 곳의 이름을 읽지 못했습니다. 화면 사진의 빨간 원 위치를 확인하세요.")
+        if any(s["action"] == "입력" and not s.get("value") for s in steps):
+            cautions.append("입력한 값은 기록하지 않았습니다. 무엇을 넣는지는 '판단 기준'에 적어 두세요.")
+        return {
+            "title": data.get("recording_name") or data["recording_id"],
+            "purpose": f"'{data.get('recording_name', '')}' 작업을 {app}에서 처리한다.",
+            "purpose_is_guess": True,
+            "prerequisites": [f"{app} 프로그램 (녹화한 창: {data.get('window_title', '')})", "프로그램 사용 권한·계정"],
+            "outputs": [],
+            "cautions": cautions,
+            "criteria": [f"{a['question']} → {a['answer']}" for a in answers],
+            "exceptions": [],
+        }
     outputs = [f"다운로드 파일: {s['download_filename']}" for s in steps if s.get("download_filename")]
     outputs += [f"저장된 데이터: {s['target']} 단계에서 저장" for s in steps if s["changes_data"]]
     cautions = [f"{s['step']}단계({s['target']})는 데이터를 변경합니다. 실행 전에 입력값을 확인하세요."
@@ -139,6 +157,53 @@ def render(data: dict, content: dict, rec_dir: Path, answers: list[dict], overvi
 
 
 MAX_HISTORY = 20   # 녹화 하나당 보관할 이전 버전 수
+
+
+def renumber_steps(md: str) -> str:
+    """번호 목록(1. 2. …)을 '## 섹션'마다 1부터 다시 매긴다 — 단계를 지우거나 끼워 넣어도 1,2,4,5처럼 비지 않게.
+
+    처리 순서(번호가 가장 많은 섹션)의 번호가 바뀌면, 그 단계의 사진 이름(![3단계])과
+    '화면 설명'·'주의사항'의 'N단계' 표기도 새 번호로 바꾼다. 지운 단계를 가리키던 표기는 그대로 둔다.
+    """
+    import re
+    lines = md.splitlines(keepends=True)
+    # 1) 섹션마다 다시 매기기 + 섹션별 옛 번호 → 새 번호
+    maps: dict[int, dict[str, int]] = {}
+    sec, n, in_code = 0, 0, False
+    new_lines: list[tuple[int, str]] = []
+    for line in lines:
+        if line.startswith("```"):
+            in_code = not in_code
+        if not in_code and (line.startswith("## ") or line.startswith("# ")):
+            sec, n = sec + 1, 0
+        m = None if in_code else re.match(r"^(\d+)\. ", line)
+        if m:
+            n += 1
+            maps.setdefault(sec, {})[m.group(1)] = n
+            line = f"{n}. " + line[m.end():]
+        new_lines.append((sec, line))
+    if not maps:
+        return md
+    main_sec = max(maps, key=lambda s: len(maps[s]))
+    mp = maps[main_sec]
+    if all(str(v) == k for k, v in mp.items()):
+        return "".join(l for _, l in new_lines)
+    # 2) 처리 순서 안의 사진 이름, 화면 설명·주의사항의 'N단계' 표기
+    def ref(m):
+        a, b = m.group(1), m.group(2)
+        if b:   # 1~5단계
+            return f"{mp.get(a, a)}~{mp.get(b, b)}단계"
+        return f"{mp.get(a, a)}단계"
+    out, cur_title = [], ""
+    for sec_no, line in new_lines:
+        if line.startswith("## "):
+            cur_title = line[3:].strip()
+        if sec_no == main_sec:
+            line = re.sub(r"!\[(\d+)단계\]", lambda m: f"![{mp.get(m.group(1), m.group(1))}단계]", line)
+        elif cur_title in ("화면 설명", "주의사항"):
+            line = re.sub(r"(\d+)(?:~(\d+))?단계", ref, line)
+        out.append(line)
+    return "".join(out)
 
 
 def split_blocks(md: str) -> list[str]:

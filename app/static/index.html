@@ -20,32 +20,33 @@
     </div>
     <nav class="nav" id="tabs">
       <span class="nav-pill" id="nav-pill"></span>
-      <button data-tab="guide" data-tip="사용 안내"><i>🧭</i><span>사용 안내</span><em>?</em></button>
-      <button data-tab="record" data-tip="1 · 녹화"><i>🎬</i><span>녹화</span><em>1</em></button>
+      <button data-tab="guide" data-tip="사용 안내"><i>🧭</i><span>사용 안내</span><em>?</em></button>      <button data-tab="record" data-tip="1 · 녹화"><i>🎬</i><span>녹화</span><em>1</em></button>
       <button data-tab="analyze" data-tip="2 · 해석"><i>🧠</i><span>해석</span><em>2</em></button>
       <button data-tab="manual" data-tip="3 · 매뉴얼"><i>📘</i><span>매뉴얼</span><em>3</em></button>
       <button data-tab="run" data-tip="4 · 매크로 실행"><i>⚡</i><span>매크로 실행</span><em>4</em></button>
+      <button data-tab="library" data-tip="내 매뉴얼 정리"><i>📁</i><span>내 매뉴얼 정리</span><em>≡</em></button>
     </nav>
+    <!-- 부서 매뉴얼 포털 (별도 서비스) 바로가기 -->
+    <div class="portal-row">
+      <a class="portal-link" id="portal-link" href="#" target="_blank" rel="noopener" data-tip="부서 매뉴얼 포털 (새 탭)">
+        <i>🏢</i><span>부서 매뉴얼 포털 ↗</span></a>
+      <button class="portal-gear" id="portal-set" type="button" title="포털 주소 설정" aria-label="포털 주소 설정">⚙</button>
+    </div>
     <div class="side-status">
-      <!-- 업무 사이트 바로가기: 녹화 탭 ☆ 즐겨찾기와 같은 목록. 사내망(인트라넷) 주소도 등록 가능 -->
-      <div class="sites" id="sites">
-        <div class="sites-head">
-          <button class="sites-title" id="sites-title" type="button" data-tip="업무 사이트" aria-label="업무 사이트"><i>🔖</i><span>업무 사이트</span></button>
-          <button class="sites-btn" id="sites-check" type="button" title="접속 다시 확인" aria-label="접속 다시 확인">⟳</button>
-          <button class="sites-btn" id="sites-add" type="button" title="사이트 등록" aria-label="사이트 등록">＋</button>
-        </div>
-        <form class="sites-form" id="sites-form" hidden>
-          <input id="site-name" placeholder="이름 (예: 그룹웨어)" maxlength="40" aria-label="사이트 이름">
-          <input id="site-url" placeholder="주소 (예: http://intra.회사.com)" aria-label="사이트 주소">
-          <div class="sites-form-actions"><button class="xs" type="submit">등록</button><button class="xs ghost" type="button" id="site-cancel">취소</button></div>
-        </form>
-        <ul class="sites-list" id="sites-list"></ul>
+      <!-- AI 직원 현황 요약 (누르면 현황판) -->
+      <button class="team-mini" id="team-mini" type="button" data-tip="AI 직원 현황판">
+        <span class="tm-head"><i>👥</i><b>AI 직원</b><em id="nav-staff-badge" class="tm-badge" hidden></em><span id="tm-total">0명</span></span>
+        <span class="tm-faces" id="tm-faces"></span>
+        <span class="tm-stats" id="tm-stats">직원을 고용해 업무를 맡겨 보세요</span>
+      </button>
+      <div class="ai-row">
+        <label class="stat-line switch" id="ai-chip">
+          <input type="checkbox" id="use-ai">
+          <span class="track"><span class="thumb"></span></span>
+          <span id="ai-text">AI 사용</span>
+        </label>
+        <button class="ai-gear" id="ai-settings" type="button" title="AI 연결 설정 · 상태판" aria-label="AI 연결 설정">⚙</button>
       </div>
-      <label class="stat-line switch" id="ai-chip">
-        <input type="checkbox" id="use-ai">
-        <span class="track"><span class="thumb"></span></span>
-        <span id="ai-text">AI 사용</span>
-      </label>
     </div>
   </aside>
 
@@ -59,6 +60,7 @@
       </div>
       <div class="toolbar" id="rec-toolbar" hidden>
         <label>작업할 녹화<select id="rec-select"></select></label>
+        <button class="ghost sm" id="rec-rename" type="button" title="이 녹화(매뉴얼) 이름 바꾸기">✏️ 이름</button>
       </div>
     </header>
 
@@ -181,6 +183,23 @@
       </section>
 
       <!-- ① 녹화 -->
+      <!-- AI 직원 현황판: 팀장(사용자)이 AI 직원을 고용하고 업무를 지시·결재 -->
+      <section class="tab" id="tab-staff" hidden data-step="TEAM" data-title="AI 직원 현황판"
+        data-lead="업무를 맡긴 AI 직원들의 근무 현황입니다. 결재를 기다리는 일이 맨 앞에 보입니다.">
+        <div class="team-top">
+          <div class="team-stats" id="team-stats"></div>
+          <button class="primary" id="staff-hire">＋ 직원 고용</button>
+        </div>
+        <div class="staff-grid" id="staff-grid"></div>
+        <div class="staff-empty card" id="staff-empty" hidden>
+          <div class="se-art" aria-hidden="true">🧑‍💼🤖👩‍💻</div>
+          <h2>아직 AI 직원이 없습니다</h2>
+          <p>녹화로 업무를 가르치고(① 녹화 → ② 해석에서 매크로 만들기), 그 업무를 맡을 직원을 고용하세요.<br>
+            고용한 직원에게 업무를 지시하면, 팀장님의 결재를 받고 혼자 처리한 뒤 결과를 보고합니다.</p>
+          <div class="actions"><button class="primary" id="staff-hire2">＋ 직원 고용</button><button class="ghost" data-go-tab="record">🎬 새 업무 녹화하기</button></div>
+        </div>
+      </section>
+
       <section class="tab" id="tab-record" data-step="STEP 1" data-title="녹화"
         data-lead="업무를 브라우저나 Excel에서 한 번 시연하며 녹화합니다. 녹화용 창(또는 Excel)에서 시연을 마치고 그 창을 닫으면 저장됩니다.">
         <div class="card glow">
@@ -191,12 +210,14 @@
                 <span class="seg-pill"></span>
                 <button type="button" role="tab" data-mode="site">🌐 사이트</button>
                 <button type="button" role="tab" data-mode="excel">📊 Excel</button>
+                <button type="button" role="tab" data-mode="window">🖥 창</button>
               </div>
             </div>
 
             <!-- 사이트: 즐겨찾기 + 시작 주소 -->
             <div class="span2 mode-panel" id="site-panel">
-              <div class="fav-head"><span>⭐ 즐겨찾기</span><small>누르면 시작 주소에 들어갑니다</small></div>
+              <div class="fav-head"><span>⭐ 즐겨찾기</span><small>누르면 시작 주소에 들어갑니다 · 점: 🟢 이 PC에서 접속됨 🔴 안 됨</small>
+                <button type="button" class="ghost xs" id="fav-check" title="접속 다시 확인">⟳ 접속 확인</button></div>
               <div class="fav-list" id="fav-list"></div>
               <div class="url-row">
                 <label>시작 주소<input id="rec-url" value="http://localhost:5000/portal/login" placeholder="https://…"></label>
@@ -215,6 +236,15 @@
               <label class="button upload" title="내 PC의 엑셀 파일을 uploads 폴더로 올립니다">⬆ 파일 올리기
                 <input type="file" id="xl-upload" accept=".xlsx,.xlsm,.xls,.csv" hidden></label>
             </div>
+
+            <!-- 창: 열려 있는 PC 프로그램 창 하나 고르기 -->
+            <div class="span2 mode-panel" id="win-panel" hidden>
+              <div class="url-row">
+                <label>녹화할 창<select id="win-select"></select></label>
+                <button type="button" class="ghost" id="win-refresh" title="창 목록 새로 고침">⟳ 새로 고침</button>
+              </div>
+              <label class="check"><input type="checkbox" id="win-values"> 입력한 값도 기록 <small>(비밀번호 칸은 항상 제외 · 끄면 '입력함'만 기록)</small></label>
+            </div>
           </div>
           <p class="warn" id="url-warn" hidden>⚠ 실제 업무 화면입니다. 지금 AI가 <b>외부 서비스(Gemini)</b>에 연결되어 있어, AI를 켠 채 해석하면 스크린샷이 회사 밖으로 전송됩니다. 내부 정보는 <b>사내 AI로 바꾼 뒤</b> 쓰거나 왼쪽 아래 <b>AI 스위치를 끄고</b> 진행하세요.</p>
           <div id="xl-info" hidden>
@@ -223,18 +253,31 @@
             <p class="warn" id="xl-warn" hidden>⚠ 직접 올린 파일입니다. 지금 AI가 <b>외부 서비스(Gemini)</b>에 연결되어 있어, AI를 켠 채 해석하면 Excel 화면이 회사 밖으로 전송됩니다. 내부 정보는 <b>사내 AI로 바꾼 뒤</b> 쓰거나 <b>AI 스위치를 끄고</b> 진행하세요.</p>
             <p class="warn" id="xl-noexcel" hidden>⚠ 이 PC에 Microsoft Excel이 없어 엑셀 녹화를 할 수 없습니다.</p>
           </div>
+          <div id="win-info" hidden>
+            <p class="hint xl-hint">🖥 <b>고른 창(과 그 프로그램의 대화상자)에서 한 클릭만</b> 기록합니다. 다른 창·바탕화면은 찍지 않습니다.<br>
+              클릭할 때마다 그 창의 화면 사진(누른 곳에 빨간 원)과 누른 대상의 이름(버튼·메뉴 등)을 남깁니다. 키보드는 Enter·Esc만 단계로 남기고, 누른 글자는 기록하지 않습니다.<br>
+              화면 사진에는 그 순간 창에 보이는 내용이 그대로 찍히니, 개인 정보가 보이는 화면은 ⏸ 일시정지하세요.
+              <b>매뉴얼 전용</b>이며 자동 실행(매크로)은 만들 수 없습니다.</p>
+            <p class="warn" id="win-warn" hidden>⚠ 지금 AI가 <b>외부 서비스</b>에 연결되어 있어, AI를 켠 채 해석하면 창 화면 사진이 회사 밖으로 전송됩니다. 내부 화면은 <b>사내 AI·내 PC AI로 바꾼 뒤</b> 쓰거나 <b>AI 스위치를 끄고</b> 진행하세요.</p>
+          </div>
           <div class="actions">
             <button class="primary lg" id="rec-start"><span>●</span> 녹화 시작</button>
             <span class="hint" id="rec-start-hint">녹화용 Chromium 창이 따로 열립니다</span>
           </div>
           <div class="job" id="rec-job" hidden>
             <div class="job-head"><span class="badge" id="rec-badge"></span><span id="rec-msg"></span></div>
+            <div class="win-ctl" id="win-ctl" hidden>
+              <button type="button" class="ghost" id="win-pause">⏸ 일시정지</button>
+              <button type="button" class="primary" id="win-stop">■ 녹화 끝내기</button>
+            </div>
             <div class="progress"><span></span></div>
             <pre class="log" id="rec-log"></pre>
           </div>
         </div>
         <div class="card">
-          <div class="card-head"><h2>녹화 목록</h2><button class="ghost sm" id="rec-refresh">↻ 새로고침</button></div>
+          <div class="card-head"><h2>녹화 목록</h2><span class="spacer"></span>
+            <button class="ghost sm" id="ai-manual-new2" title="녹화하지 않고 업무 설명으로 매뉴얼만 만들기">📝 녹화 없이 매뉴얼 만들기</button>
+            <button class="ghost sm" id="rec-refresh">↻ 새로고침</button></div>
           <div class="table-wrap">
             <table id="rec-table"><thead><tr>
               <th>녹화</th><th class="num">이벤트</th><th>녹화 시각</th><th>진행 상태</th><th></th>
@@ -302,7 +345,10 @@
             <button id="btn-questions">① 판단 기준 질문 만들기</button>
             <button class="primary" id="btn-manual">② 매뉴얼 생성</button>
             <a class="button" id="manual-pdf" hidden>⬇ PDF 다운로드</a>
+            <a class="button" id="manual-export" hidden title="부서 매뉴얼 포털에 올릴 파일 (매뉴얼 글·사진 + PDF)">📦 공유용 내보내기</a>
             <span class="hint" id="man-hint"></span>
+            <span class="spacer"></span>
+            <button class="ghost" id="ai-manual-new" title="업무 설명과 참고 자료로 AI가 매뉴얼을 씁니다">📝 녹화 없이 AI로 매뉴얼 만들기</button>
           </div>
           <div class="job" id="man-job" hidden>
             <div class="job-head"><span class="badge" id="man-badge"></span><span id="man-msg"></span></div>
@@ -360,6 +406,54 @@
         </div>
       </section>
 
+      <!-- 📁 내 매뉴얼 정리 (개인용): 분류별 목록 · 이름 바꾸기 · 여러 매뉴얼 한꺼번에 바꾸기 · 공유용 내보내기 -->
+      <section class="tab" id="tab-library" hidden data-step="MY MANUALS" data-title="내 매뉴얼 정리"
+        data-lead="내 매뉴얼을 분류별로 모아 보고, 이름을 바꾸거나 여러 매뉴얼의 같은 내용을 한꺼번에 고칩니다. 부서와 나눌 매뉴얼은 📦 공유용으로 내보내 부서 매뉴얼 포털에 올리세요.">
+        <div class="lib-layout">
+          <div class="card lib-depts">
+            <div class="card-head"><h2>분류</h2></div>
+            <ul class="lib-dept-list" id="lib-dept-list"></ul>
+            <form class="lib-dept-add" id="lib-dept-form">
+              <input id="lib-dept-name" maxlength="30" placeholder="새 분류 (예: 월말 정산)" aria-label="새 분류 이름">
+              <button class="sm" type="submit">+ 추가</button>
+            </form>
+            <p class="hint lib-note">이 분류는 내 PC에서만 쓰는 정리용입니다. 다른 사람에게는 보이지 않습니다.</p>
+          </div>
+          <div class="lib-main">
+            <div class="card">
+              <div class="card-head"><h2 id="lib-title">전체 매뉴얼</h2><span class="spacer"></span>
+                <input class="lib-search" id="lib-q" type="search" placeholder="🔍 이름·내용 검색" aria-label="매뉴얼 검색"></div>
+              <div class="lib-bulk" id="lib-bulk" hidden>
+                선택한 <b id="lib-sel-n">0</b>개를 <select id="lib-move" aria-label="옮길 분류"></select>
+                <button class="sm" id="lib-move-go" type="button">분류로 옮기기</button>
+                <button class="ghost sm" id="lib-sel-clear" type="button">선택 해제</button>
+              </div>
+              <div class="table-wrap"><table id="lib-table"><thead><tr>
+                <th><input type="checkbox" id="lib-all" aria-label="모두 선택"></th><th>매뉴얼</th><th>분류</th>
+                <th class="num">단계</th><th>수정한 때</th><th></th></tr></thead><tbody></tbody></table></div>
+              <p class="hint" id="lib-empty" hidden></p>
+            </div>
+            <div class="card" id="lib-replace">
+              <div class="card-head"><h2>🔁 여러 매뉴얼 한꺼번에 바꾸기</h2>
+                <span class="hint">AI 없이 같은 글을 찾아 바꿉니다 (예: 담당자 이름, 메뉴 이름)</span></div>
+              <div class="lib-rep-row">
+                <label>찾을 내용<input id="rep-find" maxlength="500" placeholder="예: 김민지"></label>
+                <label>바꿀 내용<input id="rep-new" maxlength="500" placeholder="예: 박예시 (비우면 지움)"></label>
+              </div>
+              <label class="check"><input type="checkbox" id="rep-scope"> 목록에서 체크한 매뉴얼에서만 <small>(끄면 지금 보이는 목록 전체 — 고른 분류·검색 기준)</small></label>
+              <div class="actions">
+                <button id="rep-preview" type="button">미리보기</button>
+                <button class="primary" id="rep-apply" type="button" disabled>바꾸기</button>
+                <button class="ghost" id="rep-undo" type="button" hidden>↶ 방금 바꾼 것 되돌리기</button>
+                <span class="hint" id="rep-msg"></span>
+              </div>
+              <div id="rep-result"></div>
+              <p class="hint">매뉴얼 글만 바뀝니다 (자동 실행 매크로의 값은 그대로). 바꾸기 전 내용은 매뉴얼마다 <b>↶ 이전 버전</b>으로 보관됩니다.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- ④ 매크로 실행 -->
       <section class="tab" id="tab-run" hidden data-step="STEP 4" data-title="매크로 실행"
         data-lead="매크로를 고르고 변수 값을 확인한 뒤 실행합니다. 문제가 생기면 그 단계에서 멈추고 알려 줍니다.">
@@ -376,7 +470,7 @@
               <div class="var-grid" id="var-form"></div>
             </div>
             <div class="card">
-              <h2>실행 옵션</h2>
+              <h2>실행 옵션 <button class="ghost xs" id="hire-from-run" title="이 업무(매크로)를 맡을 AI 직원 고용">👤 이 업무로 직원 고용</button></h2>
               <label class="opt"><input type="checkbox" id="opt-checks" checked><span><b>실패 감지 (v4)</b><small>0건·오류·다른 페이지에서 멈춤</small></span></label>
               <label class="opt"><input type="checkbox" id="opt-allow"><span><b>데이터 변경 단계 허용</b><small>저장·등록·출석 버튼까지 실행</small></span></label>
               <label class="opt"><input type="checkbox" id="opt-headless"><span><b>실행 창 숨기기</b><small>브라우저·Excel 창 없이 빠르게 실행</small></span></label>
@@ -458,6 +552,13 @@
       <button class="primary" id="review-ok">그래도 저장</button>
     </div>
     </div>
+  </div>
+</div>
+<!-- AI 직원 창 (고용·업무 지시·설정·업무 기록을 같은 창에서) -->
+<div class="vmodal rmodal" id="staff-modal" hidden role="dialog" aria-modal="true" aria-labelledby="sm-title">
+  <div class="rbox sbox">
+    <div class="sm-head"><h3 id="sm-title"></h3><button class="vclose dark" id="sm-close" aria-label="닫기">✕</button></div>
+    <div id="sm-body"></div>
   </div>
 </div>
 <!-- 시연 영상 재생 창 -->

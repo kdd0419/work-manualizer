@@ -7,4 +7,10 @@ markdown>=3.5
 # Excel recording/replay (Microsoft Excel via COM, Windows only)
 # NOTE: keep this file ASCII-only. pip reads it with the system code page (cp949 on Korean Windows).
 pywin32>=306; sys_platform == "win32"
+# window recording (PC program): read button/menu names via Windows UI Automation
+uiautomation>=2.0.20; sys_platform == "win32"
 openpyxl>=3.1
+# reading PDF reference files for AI-written manuals
+pypdf>=4.0
+# Claude API (optional AI provider, paid)
+anthropic>=0.40

@@ -157,6 +157,11 @@ def interpret(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
         path = interpret_excel(rec_dir, data, use_ai, prompt_version, log)
         _overview(rec_dir, use_ai, log)
         return path
+    if data.get("kind") == "window":  # 창 녹화(PC 프로그램)도 전용 해석기로
+        from .window_interpret import interpret_window
+        path = interpret_window(rec_dir, data, use_ai, prompt_version, log)
+        _overview(rec_dir, use_ai, log)
+        return path
     cands = prefilter(data["events"])
     log(f"이벤트 {len(data['events'])}개 → 해석 대상 {len(cands)}개")
 

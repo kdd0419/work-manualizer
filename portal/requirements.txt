@@ -1,0 +1,4 @@
+# Department manual portal only (runs without Playwright / Excel / AI). Keep this file ASCII-only.
+flask>=3.0
+python-dotenv>=1.0
+markdown>=3.5

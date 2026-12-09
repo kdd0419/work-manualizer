@@ -14,8 +14,8 @@ from recorder.excel_com import (XL_FILTER_VALUES, XLSX_FORMAT, address, adjust_f
                                 capture_window, formula_errors, norm, sheet_last_col,
                                 sheet_last_row, sort_table, start_excel, visible_rows)
 
-from .common import (HUMAN_HANDOFF, ROOT, STOP_REASONS, finish_result, new_result, new_run_dir,
-                     save_result)
+from .common import (HUMAN_HANDOFF, ROOT, STOP_HINTS, STOP_REASONS, finish_result, friendly_error, new_result,
+                     new_run_dir, save_result, stop_info)
 
 STEP_DELAY = 0.5   # 창을 보여 줄 때 단계 사이 간격 (사람이 따라 볼 수 있게)
 
@@ -403,18 +403,22 @@ def run_excel_macro(macro: dict, macro_path: str | Path, values: dict[str, str],
                 rec["status"] = "실패"
                 rec["message"] += f" {STOP_REASONS[e.code]} [{e.detail}]"
                 rec["reason"] = e.code
+                detail = ""
             except Exception as e:
                 rec["status"] = "실패"
-                rec["message"] += f"{STOP_REASONS['action_failed']} ({str(e).splitlines()[0][:200]})"
+                rec["message"] += f"{STOP_REASONS['action_failed']} {friendly_error(e)}"
                 rec["reason"] = "action_failed"
+                detail = str(e)
 
             if rec["status"] == "실패":
                 if xl is not None and visible:
                     shot = f"fail_step{n:03d}.jpg"
                     if capture_window(xl.Hwnd, run_dir / shot):
                         rec["screenshot"] = shot
+                result["stop"] = stop_info(step, rec, rec["reason"], detail)
                 result.update(stopped_at=n, stop_reason=rec["reason"],
-                              stop_message=f"{rec['message']} {HUMAN_HANDOFF}")
+                              stop_message=f"{n}단계 '{result['stop']['description']}'에서 멈춤: {rec['message'].strip()} "
+                                           f"→ {STOP_HINTS.get(rec['reason'], HUMAN_HANDOFF)}")
             result["steps"].append(rec)
             log(f"[{n:02d}] {rec['status']:<2} {action:<5} {step['target']} {rec['message']}")
             if rec["status"] == "실패":
