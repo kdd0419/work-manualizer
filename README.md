@@ -146,8 +146,13 @@ python -m recorder.record --url http://localhost:5000 --name 위탁업체점검�
 ```
 
 - Chromium 창이 열리면 업무를 시연합니다. **터미널에서 Enter** 또는 **브라우저 창 닫기**로 종료합니다.
-- 기록: 클릭, 입력(변경 완료 시점에 한 번만), 드롭다운 선택, 제출, 페이지 이동, 다운로드 파일명
+- 기록: 클릭, 입력(변경 완료 시점에 한 번만), 드롭다운 선택, 제출, 입력칸에서 누른 Enter(검색창 등 → '엔터' 단계), 페이지 이동, 다운로드 파일명
 - 비밀번호 입력값은 `***`로 가려 저장합니다.
+- **새 탭·팝업·프레임·다운로드도 따라갑니다**: 링크가 새 탭(target=_blank)이나 팝업(window.open)으로 열려도 그 화면의 클릭을 기록하고,
+  매크로 실행 때도 새로 열린 탭으로 옮겨 가며("↪ 새 탭/팝업으로 옮김"), 못 찾은 요소는 열린 다른 탭·프레임에서 다시 찾습니다.
+  사이트가 스크립트로 내려주는 파일(팝업 안 blob 다운로드 등)도 녹화·실행 모두 저장하고, 다운로드 단계가 아닌 클릭에서 받아진 파일도 실행 결과에 남깁니다.
+- 실행 때 **링크를 눌렀는데 다음 화면으로 가지 못하면**(화면 구성이 바뀌어 다른 링크를 누른 경우) 같은 사이트 안의 녹화 때 주소로 바로 이동합니다.
+  스크롤·표 수집 단계도 녹화 때와 같은 화면인지 확인하고, 다르면 엉뚱한 화면에서 읽지 않고 멈춥니다.
 - 결과: `recordings/<이름_타임스탬프>/events.json`, `screenshots/001.jpg …`(1280px, JPEG 70), `downloads/`
 
 **확인 방법**: 로그인 → 위탁업체 점검 현황 조회 → 기준일자 입력 → 조회 → 엑셀 다운로드 후 창을 닫고,
@@ -224,12 +229,30 @@ python -m runner.macro macros/<id>.json --yes --var "입력파일=samples/위탁
 | 그 밖의 한 칸 입력 | 열쇠 열(값이 모두 다른 열, 예: 점검번호)로 행을 찾아 입력 |
 
 실패 감지(v4): 파일 없음 · 머리글이 녹화 때와 다름 · 필터/삭제 뒤 0행 · 수식 오류(#DIV/0! 등) · 찾는 행 없음 →
-멈추고 그때까지의 작업을 `_중단.xlsx`로 저장합니다. 기록되지 않는 작업: 피벗, 서식, 차트, 열 삽입.
+멈추고 그때까지의 작업을 `_중단.xlsx`로 저장합니다. 기록되지 않는 작업: 피벗, 서식, 차트, 열 삽입. (중간 행 삽입은 '행 삽입' 한 단계로 기록)
+
+## 📋 판단 기준 → 매크로·매뉴얼 자동 반영 (`app/criteria.py`, ③ 매뉴얼 탭)
+
+판단 기준 = {설명, 매크로 단계(uid), 반영: note·value·skip·wait, 값} → `recordings/<id>/criteria.json`.
+저장(`PUT /api/manuals/<id>/criteria-items`)하면 매크로에 반영하고(건너뛰기·기다리기는 `skip_by`·`wait_by` 표시로 해제 가능),
+매뉴얼 '판단 기준'·'처리 순서'를 매크로에 맞춰 다시 쓴다. 매크로 고치기·되돌리기·매뉴얼 생성 뒤에도 같은 맞춤(`sync_manual`)을 한다.
+
+## ⏸ 멈춘 곳부터 다시 실행
+
+- 웹·창 매크로: 관리 화면에서 실행하면 `--control` 파일을 넘긴다. 실패하면 창을 닫지 않고 `runner.common.wait_decision`이
+  `PAUSED=`(멈춘 곳 JSON)를 출력하고 결정을 기다린다 → 화면의 [다시 시도·건너뛰기·끝내기] → `POST /api/jobs/<id>/decide`.
+- 엑셀 매크로: 실패 때 저장한 `_중단.xlsx`로 `--resume-from N --resume-file …` (앞 단계 건너뜀, 양식 비교 생략).
+
+## ✏️ 매크로 고치기 (`app/macro_edit.py`, ④ 매크로 실행 → 단계 확인)
+
+AI 없이 직접: 설명·값·순서·건너뛰기(`skip`)·뒤에 기다리기(`wait_after`)·찾는 방법(text/id/selector)·단계 추가(클릭=글자, 입력=칸 이름, 대기, 이동)·
+변수 이름·기본값. `PUT /api/macros/<id>` (원래 단계는 번호로 받아 서버 원본에서 고침), 고치기 전은 `macros/_history/<id>/`, `POST …/undo`.
+실행기: `대기` 동작, `skip`·`wait_after`, 프레임(iframe) 안까지 찾기, 버튼이 아닌 메뉴는 글자로 찾기.
 
 ## 📁 내 매뉴얼 정리 (`app/library.py`, 개인용) · 🏢 부서 매뉴얼 포털 연결 → [docs/decisions/011](docs/decisions/011-개인-도우미와-부서-포털-분리.md)
 
 이 프로그램은 **개인 업무 도우미**(녹화·매뉴얼·매크로·AI 직원, 데이터는 내 PC에만). 부서 공유는 별도 **부서 매뉴얼 포털**에서 하고,
-여기에는 왼쪽 메뉴의 포털 링크(`PORTAL_URL`, 기본 `http://localhost:8100`, `/api/ping`으로 켜짐 확인)와 공유용 내보내기만 둔다.
+여기에는 왼쪽 메뉴의 포털 링크(`PORTAL_URL`, 기본 `http://localhost:8100`, `/api/ping`으로 켜짐 확인)만 둔다. 포털에는 매뉴얼 PDF를 올린다.
 
 - **부서 매뉴얼 포털 (`portal/`, 별도 서버, 포트 8100)**: `포털시작.bat` 또는 `docker compose up -d --build`
   - Flask + SQLite(`portal_data/portal.db`, Docker는 `/data` 볼륨) · 역할 admin / manager / member · 처음 실행 때 전체 관리자 만들기
@@ -244,9 +267,14 @@ python -m runner.macro macros/<id>.json --yes --var "입력파일=samples/위탁
   - 관리: 사용자 검색·필터, 기록 검색·필터·`/api/audit.csv`, 부서별 매뉴얼 수, `/api/admin/backup`(전체 관리자, DB 사본 + manuals, 비밀 키 제외)
   - 포털 이미지에는 `portal/`만 들어감(`.dockerignore`) — 녹화·키·개인 데이터는 넣지 않음
 - 분류별 매뉴얼 목록(분류 추가·이름 바꾸기·지우기, 매뉴얼마다 분류 지정, 여러 개 옮기기), 이름·내용 검색 — `manual_library.json` (PC별, 배포 제외)
-- 📦 공유용 내보내기 `GET /api/manuals/<id>/export` → `…_공유용.zip` = `manifest.json`(format `ai-manual-package` v1) + `manual.md`(사진 주소 → `images/…`) + `images/` + `manual.pdf`
 - 녹화(매뉴얼) 이름 바꾸기: `PUT /api/recordings/<id>/name` — events·steps·개요·매크로 이름과 매뉴얼 제목(옛 이름과 같을 때)을 함께 바꿈, id는 그대로
 - 🔁 여러 매뉴얼 한꺼번에 찾아 바꾸기 (AI 없음): 미리보기 → 적용(매뉴얼마다 이전 버전 보관) → 마지막 묶음 되돌리기
+- 🗑 매뉴얼 삭제 (줄마다 🗑, 여러 개는 체크 → 🗑 삭제): `POST /api/library/delete` `{rids, mode}`
+  - **매뉴얼만 삭제**(기본, `manual`): `manuals/<id>.md`만 — 녹화·매크로는 남아 ③ 매뉴얼에서 다시 만들 수 있음
+  - **녹화까지 모두 삭제**(`all`): 녹화 폴더·매뉴얼·매크로·실행 결과(`runs/<id>_<날짜_시각>`)·분류 지정. AI 직원·업무 연결이 쓰는 매크로면 막음
+  - 바로 지우지 않고 `trash/<시각>/`로 옮김(배포·GitHub 제외). 마지막 삭제는 목록 위 **↶ 되돌리기**(`POST /api/library/delete/undo`)로 제자리에.
+    보관함을 비우려면 `trash` 폴더를 직접 지운다
+  - 확인: 가짜 녹화로 매뉴얼만/모두 삭제 → 목록에서 빠짐 → 되돌리기 → 원래대로, 이름이 비슷한 다른 녹화의 실행 결과는 그대로
   (`runs/_bulk_replace_last.json`, 그 뒤에 또 고친 매뉴얼은 덮어쓰지 않음). 사진·링크 주소는 바꾸지 않음
 - 매뉴얼 직접 저장 때 `analyzer.manual.renumber_steps`로 번호 자동 정리 (사진 이름·화면 설명·주의사항의 'N단계'도)
 - 매크로 실패 안내: `result.json`의 `stop` = {단계, 하던 일, 원인(한국어), 해결 방법, 자세한 오류, 사진}.
@@ -268,6 +296,15 @@ python -m runner.macro macros/<id>.json --yes --var "입력파일=samples/위탁
 - 관리 화면에서 ⏸ 일시정지 · ■ 녹화 끝내기 (제어 파일 `runs/_winrec_*.json`)
 - 화면 배율(125~200%)을 모르는 옛 프로그램도 사진·클릭 위치를 맞춤
 
+## 🔒 개인정보 가리기 (`recorder/privacy.py`) → [docs/decisions/012](docs/decisions/012-개인정보-가리기.md)
+
+- **녹화 때 자동**(웹·창, 기본 켬): 개인정보 입력 칸(이름·연락처·주민·이메일·계좌 등), 주민·카드·전화·이메일·계좌 모양 글자,
+  웹 표의 '고객명·연락처' 같은 열을 사진에 검게 칠해 저장 → 외부 AI로도 가린 사진만 감. 끄기: 녹화 화면 체크 해제 또는 `--no-mask`
+- **PDF 반출 때 확인**: 'PDF 다운로드' → '🔒 가리기 확인' 창 — 글자 후보(`홍*동`, `010-****-5678`) 체크/해제, 더 가릴 글자,
+  사진에 끌어서 검은 상자(누르면 지움, 모든 사진에 같은 위치). 원본은 그대로, PDF에만 적용. 설정은 `recordings/<id>/privacy.json`
+- API: `GET/PUT /api/manuals/<id>/privacy`. 시험: `python -m recorder.privacy` (자체 시험)
+- 한계: 글자 인식(OCR) 없음 — 엑셀 녹화·그림 글자·접근성으로 안 읽히는 창은 반출 때 직접 칠하기
+
 ## 업무 연결 (`runner/chain.py`) — A 결과 → B 입력
 
 ```powershell
@@ -278,12 +315,17 @@ python -m runner.chain chains/<id>.json --values 값.json     # 값.json: {"0": 
 - A의 결과 파일(웹 다운로드 파일, 엑셀 `_결과.xlsx`)을 B의 파일 변수에 넣고 B를 실행합니다. 두 번째부터는 파일 변수가 있는 매크로(엑셀)만 가능.
 - 중간에 실패하면 거기서 멈춥니다. 관리 화면에서는 ④ 매크로 실행 탭 아래 **🔗 업무 연결**에서 만들고 실행합니다.
 
-## 📝 녹화 없이 AI로 매뉴얼 만들기 (`analyzer/ai_manual.py`)
+## 📚 매뉴얼 배경지식 (`analyzer/manual_guide.py`) — AI에게 미리 알려 주기
 
-- 녹화 탭 목록의 **📝 녹화 없이 매뉴얼 만들기** 또는 매뉴얼 탭의 버튼 → 업무 이름·설명 + 참고 자료(붙여 넣은 글, txt·md·csv·엑셀·워드·PDF·화면 사진)
-  → AI 되묻기(0~5개) → 매뉴얼 작성. 설명에 없는 메뉴·수치는 지어내지 않고 **[확인 필요]**로 표시, 화면 사진은 '참고 화면'에 들어감
-- 녹화 매뉴얼과 같은 곳(`recordings/AI작성_*` + `manuals/`)에 저장되어 고치기·수정 검토·물어보기·PDF를 그대로 씀 (해석·매크로·말로 고치기는 없음)
-- PDF 참고 자료를 읽으려면 `pypdf` (requirements.txt에 추가됨)
+- ③ 매뉴얼 탭 **📚 배경지식**: 회사·업무 배경, 읽는 사람·문체·자세한 정도, 작성 규칙, 원하는 매뉴얼 예시, 내 섹션(매뉴얼 끝에 항상 넣을 섹션),
+  참고 파일(txt·md·csv·엑셀·워드·PDF의 글) → `manual_guide.json` + `uploads/_manual_guide/` (PC별, 배포·GitHub 제외)
+- **✍ 이번 매뉴얼에만 부탁할 것** → `recordings/<id>/manual_brief.json` (공통보다 우선, 다시 만들 때도 사용)
+- AI 매뉴얼 생성(프롬프트 `manual_v2`)에 함께 보냄. AI는 단계 설명 문장(`steps`)과 내 섹션 내용(`extra_sections`)만 쓰고,
+  동작·대상·값·사진은 기록 그대로. 다시 쓴 설명은 `recordings/<id>/manual_steps.json`에 두어 매크로를 고쳐 처리 순서를 다시 맞춰도 유지
+  (매크로에서 설명을 직접 고친 단계는 그 글). 응답 검사: 없는 단계 번호·빈 글·정하지 않은 섹션은 버리고, 못 채운 섹션은 [확인 필요]
+- AI를 끄면 전달하지 않음 (내 섹션은 [확인 필요] 자리만). API: `GET/PUT /api/manual-guide`, `POST /api/manual-guide/files`,
+  `DELETE /api/manual-guide/files/<이름>`, `GET /api/manual-guide/preview`, `GET/PUT /api/recordings/<id>/brief`
+- '녹화 없이 AI로 매뉴얼 만들기'(`analyzer/ai_manual.py`)와 📦 공유용 내보내기는 2026-12-10 사용자 요청으로 삭제
 
 ## AI 직원 현황판 (`app/staff.py`, 왼쪽 아래 👥 AI 직원 카드) → [docs/decisions/008](docs/decisions/008-AI-직원-업무-묶음.md)
 
@@ -293,6 +335,8 @@ python -m runner.chain chains/<id>.json --values 값.json     # 값.json: {"0": 
 - **💬 말로 지시** (`analyzer/assign_nl.py`): "점검 정리 11월 파일로, 담당자는 박예시로" → AI가 담당 업무 묶음과 값을 골라 지시 창에 미리 채움(노란색).
   파일은 고를 수 있는 목록 안에서만, 비밀번호는 채우지 않음, 애매하면 '확인 필요'. 결재는 팀장이 확인 후 올림
 - **⏰ 예약 근무**: 업무 묶음마다 매일·평일·매주·매달 + 시각 → 그 시각에 기본값으로 지시 (프로그램이 켜져 있을 때)
+- **🔗 이어서 근무** (⏰ 창): 고른 직원들이 **모두** 근무를 완료하면 이 업무 묶음을 지시 (켠 뒤 끝난 근무부터 셈, 한 번 이어 하면 다시 모두 끝날 때까지 기다림). 1 → 2 → 3 → 정리처럼 연결
+- **📥 다른 직원 결과 받기** 단계 (`runner/duty.py` step_recv): 그 직원이 마지막으로 마친 근무의 표·파일·AI 글을 가져옴 (업무를 다시 돌리지 않음). 기본은 오늘 결과만 — 없으면 멈춤
 - **🚦 줄 세우기**: Excel 업무는 한 명씩, 같은 사이트의 AI 웹 업무도 한 명씩 — 겹치면 '순서 기다림' 후 자동 시작
 - **⚙ AI 연결 설정 · 📊 상태판** (왼쪽 아래 AI 스위치 옆): Gemini / Claude(유료) / 사내 AI / 내 PC AI(Ollama, 키 없음) 선택, 키·모델 버전, 모델별 상태·오늘 호출 수 → [docs/decisions/009](docs/decisions/009-AI-연결-선택과-근무-관리.md)
 - **🗂 업무 이력**: 근무 수·성공률·평균 근무 시간·반려 수·최근 결과 흐름, 업무 묶음별 표(누르면 그 묶음만), 결과 파일 모아 보기. 카드에도 성공률 표시
@@ -306,6 +350,12 @@ python -m runner.chain chains/<id>.json --values 값.json     # 값.json: {"0": 
 - 첫 근무에서 한 일이 매크로(`"source": "agent"`)·매뉴얼로 저장되고, 다음 근무부터는 AI 없이 매크로로 일함
 - 화면 데이터는 코드가 그대로 읽고(collect), 계산은 계산 도구 상자(calc)가 함. AI는 어떤 표를 모을지·어떤 계산을 할지만 정함
 - 매수·매도·주문·결제·이체·송금·탈퇴는 AI가 누를 수 없음 (safety, 매크로 재실행 때도 다시 검사)
+  - 막혀도 바로 끝내지 않고 AI에게 알려 다른 길을 찾게 함. 3번 막히면 멈춤
+  - 사이트별 '조회 화면 허용'(profiles/view_pages.json, 이 PC에만): 주소에 order 등이 있어도 조회용인 화면으로 가기·탭 누르기만 허용.
+    그 화면의 거래 단추·확인/다음 단추·값 입력은 계속 막음. 멈춘 결과 화면의 [이 사이트 조회 화면 허용]으로 켜고 끔
+  - 멈추면 결과 화면 '🔎 왜 멈췄나요'에 멈춘 화면·하려던 동작·AI 생각·막힌 동작·직전 기록·다음에 할 일을 보여 줌
+- AI 판단은 한 번 근무에 40번까지 (남은 횟수를 AI에게 알려 핵심 결과부터 하게 함)
+- 끝내지 못하면 '💡 대체 방안'(analyzer/agent_advice.py): 원인·해낸 것·방안 2~4개(비용 여부 표시)·고친 업무 설명. AI 1번 호출, 안 되면 규칙 기반. 시험: `python -m analyzer.agent_advice runs/agent_.../agent_result.json --no-ai`
 - 명령줄 시험: `python -m runner.agent --url https://... --goal "..." [--save 이름]`, `python -m runner.calc`, `python -m runner.safety`
 
 ## AI 부가 기능 → [docs/decisions/007-AI-부가-기능.md](docs/decisions/007-AI-부가-기능.md)
