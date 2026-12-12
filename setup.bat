@@ -1,45 +1,40 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title 업무 녹화 매크로 AI - 설치 (폐쇄망용)
+title 업무 녹화 매크로 AI - 설치
 echo ============================================
-echo  업무 녹화 매크로 AI - 폐쇄망용 설치 (인터넷 필요 없음)
+echo  업무 녹화 매크로 AI - 처음 한 번만 실행하는 설치
 echo ============================================
 echo.
 
-if not exist "python\python.exe" goto missing
-if not exist "browsers\" goto missing
+if exist ".venv\Scripts\python.exe" goto install
 
-echo [1/3] 함께 들어 있는 Python과 패키지 확인 중...
-"python\python.exe" -c "import flask, playwright, openpyxl, win32com.client, dotenv, anthropic, google.genai, uiautomation" || goto longpath
-echo [2/3] 설정 파일 준비 중...
+echo [1/4] Python 3.11 이상을 찾아 가상환경을 만드는 중...
+python -c "import sys; assert sys.version_info >= (3, 11)" >nul 2>nul && (python -m venv .venv & goto install)
+py -3 -c "import sys; assert sys.version_info >= (3, 11)" >nul 2>nul && (py -3 -m venv .venv & goto install)
+if exist "%USERPROFILE%\anaconda3\python.exe" ("%USERPROFILE%\anaconda3\python.exe" -m venv .venv & goto install)
+if exist "%USERPROFILE%\miniconda3\python.exe" ("%USERPROFILE%\miniconda3\python.exe" -m venv .venv & goto install)
+echo.
+echo [오류] Python 3.11 이상을 찾지 못했습니다.
+echo        https://www.python.org/downloads/ 에서 설치하세요.
+echo        설치 화면에서 "Add python.exe to PATH"를 꼭 체크한 뒤 이 파일을 다시 실행하세요.
+pause
+exit /b 1
+
+:install
+if not exist ".venv\Scripts\python.exe" goto fail
+echo [2/4] 필요한 패키지 설치 중... (몇 분 걸릴 수 있습니다)
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements.txt || goto fail
+echo [3/4] 자동 실행용 브라우저(Chromium) 설치 중...
+".venv\Scripts\python.exe" -m playwright install chromium || goto fail
+echo [4/4] 설정 파일과 가상 데이터 준비 중...
 if not exist ".env" copy ".env.example" ".env" >nul
-echo [3/3] 시험용 데이터 준비 중...
-"python\python.exe" -m mock_system.seed || goto fail
+".venv\Scripts\python.exe" -m mock_system.seed || goto fail
 echo.
 echo 설치가 끝났습니다. 이제 start.bat 을 더블클릭하세요.
-echo.
-echo  * 폐쇄망에서는 Gemini·Claude(외부 AI)를 쓸 수 없습니다.
-echo    관리 화면 왼쪽 아래 톱니바퀴(AI 연결 설정)에서 "사내 AI" 또는 "내 PC AI (Ollama)"를 고르세요.
-echo    AI 없이도 녹화·매크로 실행·엑셀 처리는 동작합니다.
+echo (AI 기능을 쓰려면 .env 파일에 Gemini API 키를 넣으세요. 없어도 규칙 기반으로 동작합니다.)
 pause
 exit /b 0
-
-:missing
-echo [오류] python 또는 browsers 폴더가 없습니다.
-echo        압축 파일을 "모두 압축 풀기"로 전부 푼 뒤, 푼 폴더 안의 setup.bat 을 실행하세요.
-echo        (압축 파일 안에서 바로 실행하면 이 오류가 납니다)
-pause
-exit /b 1
-
-:longpath
-echo.
-echo [오류] 압축이 다 풀리지 않은 것 같습니다.
-echo        Windows는 파일 경로가 260자를 넘으면 풀지 못합니다. 이 폴더 위치가 너무 깊을 수 있습니다.
-echo        지금 위치: %~dp0
-echo        C:\AI직원 처럼 짧은 위치에 압축을 다시 푼 뒤 setup.bat 을 실행하세요.
-pause
-exit /b 1
 
 :fail
 echo.
