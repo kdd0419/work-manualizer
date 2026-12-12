@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeout, sync_playwright
 
 from . import calc, collect, login, safety
 from .common import (HUMAN_HANDOFF, STOP_HINTS, STOP_REASONS, VIEWPORT, detect_problem, error_reason, fail_screenshot,
@@ -113,6 +113,29 @@ def _select(page: Page, step: dict, el, value: str) -> None:
     raise StopRun("element_not_found", f"드롭다운 선택지 '{value}'")
 
 
+def _copy(page: Page, el) -> None:
+    """요소 내용을 클립보드에 복사한다. 표(table)는 서식째(칸 합치기 유지), 그 밖은 화면 글자만."""
+    # 앞 단계(붙여넣기 등)로 내용이 늦게 바뀌는 화면 대비: 1.5초 동안 그대로일 때까지 (최대 10초) 기다린다
+    last, same_since = None, 0.0
+    for i in range(40):
+        text = el.inner_text()
+        if text != last:
+            last, same_since = text, i * 0.25
+        elif i * 0.25 - same_since >= 1.5:
+            break
+        page.wait_for_timeout(250)
+    el.evaluate("""e => {
+        const s = getSelection(); s.removeAllRanges();
+        if (e.tagName === 'TABLE') { const r = document.createRange(); r.selectNode(e); s.addRange(r); return; }
+        const t = document.createElement('textarea');
+        t.id = '__macro_copy'; t.value = e.innerText;
+        t.style.position = 'fixed'; t.style.opacity = '0';
+        document.body.appendChild(t); t.focus(); t.select();
+    }""")
+    page.keyboard.press("ControlOrMeta+C")
+    page.evaluate("document.getElementById('__macro_copy')?.remove(); getSelection().removeAllRanges()")
+
+
 def run_macro(macro_path: str | Path, values: dict[str, str], headless: bool = False,
               checks: bool = True, allow_changes: bool = False,
               confirm: Callable[[dict], bool] | None = None,
@@ -151,6 +174,8 @@ def run_macro(macro_path: str | Path, values: dict[str, str], headless: bool = F
         else:
             browser = p.chromium.launch(headless=headless)
             context = browser.new_context(viewport=VIEWPORT, accept_downloads=True, locale="ko-KR")
+            if any(s["action"] in ("복사", "붙여넣기") for s in macro["steps"]):   # 사이트의 붙여넣기 메뉴가 클립보드를 바로 읽게
+                context.grant_permissions(["clipboard-read", "clipboard-write"])
             page = context.new_page()
 
         for step in macro["steps"]:
@@ -170,11 +195,25 @@ def run_macro(macro_path: str | Path, values: dict[str, str], headless: bool = F
                     if by_agent and safety.check("이동", None, value or step["page_url"]):
                         raise StopRun("blocked", safety.check("이동", None, value or step["page_url"]))
                     # 화면 구조가 준비되면 진행 (외부 글꼴 등이 느려도 멈추지 않게)
-                    page.goto(value or step["page_url"], wait_until="domcontentloaded", timeout=30000)
+                    target = value or step["page_url"]
+                    try:
+                        page.goto(target, wait_until="domcontentloaded", timeout=30000)
+                    except PlaywrightTimeout:
+                        # 로딩 완료 신호가 늦어도 목표 페이지 주소로 바뀌었으면 계속 진행 (느린 사이트 대비)
+                        if url_path(page.url) != url_path(target):
+                            raise
+                        rec["message"] = "(로딩이 늦어 주소만 확인하고 진행) "
                 elif action in ("스크롤", "수집", "계산"):
                     rec["message"] = _agent_step(page, step, tables, run_dir, result)
                 else:
                     # v4: 녹화 때와 같은 페이지에 있는지 확인
+                    if checks and step.get("page_url") and url_path(page.url) != url_path(step["page_url"]):
+                        # 화면 안에서 처리하는 로그인 등은 주소가 늦게 바뀌므로 최대 10초 기다린 뒤 판단
+                        want = url_path(step["page_url"])
+                        try:
+                            page.wait_for_url(lambda u: url_path(u) == want, timeout=10000)
+                        except PlaywrightTimeout:
+                            pass
                     if checks and step.get("page_url") and url_path(page.url) != url_path(step["page_url"]):
                         raise StopRun("unexpected_page",
                                       f"현재 {url_path(page.url)}, 예상 {url_path(step['page_url'])}")
@@ -198,6 +237,13 @@ def run_macro(macro_path: str | Path, values: dict[str, str], headless: bool = F
                         el.fill(value)
                     elif action == "엔터":
                         el.press("Enter")
+                    elif action == "우클릭":   # 오른쪽 클릭 (사이트의 오른쪽 클릭 메뉴 열기)
+                        el.click(button="right")
+                    elif action == "복사":   # 요소 내용을 클립보드로
+                        _copy(page, el)
+                    elif action == "붙여넣기":   # 클립보드 내용을 칸에 붙여넣기
+                        el.click()
+                        page.keyboard.press("ControlOrMeta+V")
                     elif action == "선택":
                         _select(page, step, el, value)
                     elif action == "다운로드":
