@@ -1,0 +1,5 @@
+# Docker 이미지에는 포털만 넣는다 (녹화·매뉴얼·키 등 개인 데이터는 절대 넣지 않음)
+*
+!portal/
+portal/__pycache__/
+portal/static/**/*.map
