@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/assets/nyang_biseo.png" width="150" alt="냥비서 — 넥타이 맨 고양이 비서" />
+  <img src="docs/assets/nyang_biseo.png" width="150" alt="냥비서 : 인수인계 자동화" />
 </p>
 
-<h1 align="center">업무 녹화 매크로 AI</h1>
+<h1 align="center">업무 녹화로 매뉴얼 자동화까지 해주는 냥비서</h1>
 
 <p align="center"><b>한 번 보여 주면, 알아서 배우는 업무 비서</b></p>
 
-<p align="center"><i>"퇴근하고 싶지만, 매뉴얼만 주면 누구보다 성실함"</i> — <a href="https://www.instagram.com/nyang_biseo">@nyang_biseo</a></p>
+<p align="center"><i>"내 업무를 대신 처리해주는 냥비서"</i> — <a href="https://www.instagram.com/nyang_biseo">@nyang_biseo</a></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+" />
