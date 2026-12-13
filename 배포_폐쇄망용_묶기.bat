@@ -14,7 +14,7 @@ if errorlevel 1 (
 ) else (
   echo.
   echo 완료! dist 폴더를 엽니다.
-  echo  - teamproject_폐쇄망용_날짜.zip 파일을 폐쇄망 PC로 옮기세요. (보안 반입 절차를 따르세요)
+  echo  - 냥비서_폐쇄망용_날짜.zip 파일을 폐쇄망 PC로 옮기세요. (보안 반입 절차를 따르세요)
   echo  - 받는 쪽: 압축 풀기 - setup.bat - start.bat  (폐쇄망용_안내.txt 참고)
   start "" "dist"
 )
