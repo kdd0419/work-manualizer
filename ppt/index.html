@@ -44,7 +44,7 @@
         <h1 class="reveal d3">냥비서</h1>
         <p class="sub reveal d4">한 번의 시연으로 알아서 척척!</p>
         <table class="form reveal d5">
-            <tr><th>입력</th><td>업무 시연 1회</td><th>산출</th><td>매뉴얼(PDF) + 다시 실행되는 매크로</td></tr>
+            <tr><th>입력</th><td>업무 시연 1회</td><th>산출</th><td>매뉴얼(PDF) · 매크로 · <b style="color:var(--red)">AI 직원</b></td></tr>
             <tr><th>과목</th><td colspan="3">인간-인공지능 협업 제품 서비스설계 · 박영훈 서예나 이소민 김동국</td></tr>
         </table>
         <div class="clip reveal d5"></div>
@@ -80,8 +80,8 @@
         <div class="doc-head"><span><b>문서번호</b>NB-2026-003</span><span><b>항목</b>제안</span><span class="pg"></span></div>
         <div class="title-block">
             <span class="label reveal d1">02 제안</span>
-            <h2 class="reveal d2">시연은 한 번, 결과는 <em>두 가지</em></h2>
-            <p class="lead reveal d3">평소대로 일을 한 번 하면, 냥비서가 그 과정을 해석해 매뉴얼과 매크로를 함께 만듭니다.</p>
+            <h2 class="reveal d2">시연 한 번이면 <em>AI 직원</em>까지</h2>
+            <p class="lead reveal d3">평소대로 일을 한 번 하면 매뉴얼과 매크로가 생기고, 그 업무를 AI 직원에게 맡길 수 있습니다.</p>
         </div>
         <div class="body flow">
             <div class="card reveal d3">
@@ -99,9 +99,14 @@
             <div class="card out reveal d5">
                 <span class="tag">OUTPUT</span>
                 <h3>① 업무 매뉴얼</h3>
-                <p>스크린샷 · 판단 기준 · 예외 상황 → PDF</p>
-                <h3 style="margin-top:22px">② 다시 실행되는 매크로</h3>
-                <p>값만 바꿔 재실행, 이상하면 스스로 멈춤</p>
+                <p>스크린샷 · 판단 기준 → PDF</p>
+                <h3 style="margin-top:16px">② 다시 실행되는 매크로</h3>
+                <p>값만 바꿔 재실행, 이상하면 멈춤</p>
+                <div class="staff-out">
+                    <span class="tag">냥비서만의 차별점</span>
+                    <h3>③ AI 직원에게 맡기기</h3>
+                    <p>업무를 묶어 맡기면 근무하고 보고</p>
+                </div>
             </div>
         </div>
     </section>
@@ -112,16 +117,16 @@
         <div class="title-block">
             <span class="label reveal d1">03 사용 흐름</span>
             <h2 class="reveal d2">녹화 → 해석 → 매뉴얼 → 실행</h2>
-            <p class="lead reveal d3">관리 화면(localhost:8000) 왼쪽 메뉴 순서 그대로, 네 단계면 끝납니다.</p>
         </div>
-        <div class="body reveal d4">
-            <table class="form">
-                <tr><th>단계</th><th>사용자가 하는 일</th><th>냥비서가 하는 일</th><th>결과물</th></tr>
-                <tr><td class="k"><span class="num">①</span>녹화</td><td>녹화용 창에서 업무를 한 번 처리</td><td>클릭·입력·다운로드와 단계별 화면 캡처 기록</td><td>events.json + 스크린샷</td></tr>
-                <tr><td class="k"><span class="num">②</span>해석</td><td>버튼 두 번 (단계 해석, 변수 인식)</td><td>단계 이름·설명, 불필요한 클릭 제외, 변수/고정 판단</td><td>단계 목록 · 매크로</td></tr>
-                <tr><td class="k"><span class="num">③</span>매뉴얼</td><td>AI가 묻는 판단 기준 질문에 답하기</td><td>답을 판단 기준·예외 상황으로 정리</td><td>매뉴얼 · PDF</td></tr>
-                <tr><td class="k"><span class="num">④</span>실행</td><td>바뀐 값만 넣고 실행</td><td>같은 업무 재실행, 이상하면 멈추고 알림</td><td>실행 결과 · _결과.xlsx</td></tr>
-            </table>
+        <ol class="steps reveal d3" style="position:absolute; left:120px; top:360px; width:520px">
+            <li><span class="n">1</span><div><b>녹화</b>평소대로 업무를 한 번. 화면 캡처는 자동</div></li>
+            <li class="on"><span class="n">2</span><div><b>해석</b>AI가 업무 개요 · 화면 · 단계를 정리하고 바뀌는 값을 찾음</div></li>
+            <li><span class="n">3</span><div><b>매뉴얼</b>판단 기준 질문에 답하면 매뉴얼 · PDF</div></li>
+            <li><span class="n">4</span><div><b>실행</b>값만 바꿔 다시 실행</div></li>
+        </ol>
+        <div class="shot reveal d4" style="left:700px; top:350px; width:1100px; height:620px">
+            <img src="static/img/screenshot/KakaoTalk_20261213_201408224.png" alt="해석 화면: DART 사업보고서 업무의 개요와 화면 4개 요약">
+            <div class="cap">② 해석 — DART 사업보고서 업무를 AI가 정리한 화면</div>
         </div>
     </section>
 
@@ -131,24 +136,18 @@
         <div class="title-block">
             <span class="label reveal d1">04 매뉴얼</span>
             <h2 class="reveal d2">클릭 순서 사이의 <em>요령</em>까지 남깁니다</h2>
-            <p class="lead reveal d3">녹화는 무엇을 눌렀는지만 남깁니다. 그래서 AI가 판단 기준을 되묻고, 그 답을 매뉴얼에 넣습니다.</p>
+            <p class="lead reveal d3">AI가 판단 기준을 되묻고, 답을 판단 기준 · 예외 상황으로 넣어 PDF로 만듭니다.</p>
         </div>
-        <div class="body grid" style="grid-template-columns: 1.1fr 0.9fr; gap:70px">
-            <div class="qa">
-                <div class="q reveal d3"><b class="who">냥비서의 질문 · 판단 기준 (예시)</b>DART에서 순차입금(Net Debt)은 어떤 수치로 계산하나요?</div>
-                <div class="a reveal d4"><b class="who">담당자의 답</b>연결재무제표에서 차입금과 사채를 더하고, 현금및현금성자산을 빼요.</div>
-                <div class="q reveal d5"><b class="who">냥비서의 질문 · 예외 상황</b>EBITDA가 0 이하라 비율이 의미 없으면 어떻게 하나요?</div>
-            </div>
-            <div class="card reveal d4">
-                <span class="tag">MANUAL</span>
-                <h3>매뉴얼에 들어가는 것</h3>
-                <ul class="check">
-                    <li>단계별 스크린샷과 설명</li>
-                    <li>판단 기준 · 예외 상황</li>
-                    <li>PDF 내려받기 · 직접 고치기</li>
-                    <li>내 매뉴얼 정리(분류·찾기)<small>공유용 zip으로 내보내기</small></li>
-                </ul>
-            </div>
+        <div class="shot reveal d3" style="left:120px; top:420px; width:800px; height:533px">
+            <img src="static/img/screenshot/KakaoTalk_20261213_201131912.png" alt="매뉴얼 화면: 목적, 업무 개요, 화면 설명">
+            <div class="cap">목적 · 업무 개요 · 화면 설명</div>
+        </div>
+        <div class="shot reveal d4" style="left:1000px; top:420px; width:800px; height:387px">
+            <img src="static/img/screenshot/KakaoTalk_20261213_201224344.png" alt="매뉴얼 단계: 회사명 입력 단계와 실제 DART 화면">
+            <div class="cap">단계마다 실제 화면과 입력값</div>
+        </div>
+        <div class="chips reveal d5" style="position:absolute; left:1000px; top:850px; display:flex; gap:12px; flex-wrap:wrap; width:800px">
+            <span class="var">단계별 스크린샷</span><span class="var">판단 기준</span><span class="var">예외 상황</span><span class="var">PDF 내려받기</span>
         </div>
     </section>
 
@@ -159,52 +158,69 @@
             <span class="label reveal d1">05 매크로 실행</span>
             <h2 class="reveal d2">값만 바꿔 다시 실행, 이상하면 <em>멈춥니다</em></h2>
         </div>
-        <div class="body grid c2" style="top:380px; gap:70px">
-            <div class="grid" style="gap:30px; align-content:start">
-                <table class="form reveal d3">
-                    <tr><th>변수</th><th>녹화 때</th><th>이번 실행</th></tr>
-                    <tr><td class="k">회사명</td><td>A사</td><td><b>B사</b></td></tr>
-                    <tr><td class="k">사업연도</td><td class="mono">2024</td><td class="mono"><b>2025</b></td></tr>
-                </table>
-                <div class="card reveal d4" style="box-shadow:6px 6px 0 var(--ink)">
-                    <span class="tag">AI STAFF</span>
-                    <p>회사와 연도만 바꾸면 DART 재무 수치를 다시 모아 <b style="white-space:nowrap">Net Debt/EBITDA</b>까지. AI 직원에게 맡기면 <b>증시 데이터 수집 → 인사이트 보고서</b>도 한 번에.</p>
-                </div>
-            </div>
-            <div style="position:relative">
-                <table class="form reveal d4">
-                    <tr><th colspan="2">이럴 때는 스스로 멈추고 사람을 부릅니다</th></tr>
-                    <tr><td class="k">결과 0건</td><td>회사·보고서가 검색되지 않을 때</td></tr>
-                    <tr><td class="k">오류 화면</td><td>오류 메시지가 뜰 때</td></tr>
-                    <tr><td class="k">다른 화면</td><td>녹화 때와 다른 페이지로 갔을 때</td></tr>
-                    <tr><td class="k">금융 거래</td><td>매수·매도·주문·결제·이체·송금·탈퇴 버튼은 누르지 않음</td></tr>
-                </table>
-                <div class="stamp" style="right:30px; top:-160px">중지</div>
-            </div>
+        <div class="shot reveal d3" style="left:120px; top:350px; width:1000px; height:600px">
+            <img src="static/img/screenshot/KakaoTalk_20261213_201315786.png" alt="매크로 실행 화면: 변수 회사명, 실패 감지 옵션, 실행 버튼">
+            <div class="cap">변수는 회사명 하나 — 바꾸면 같은 10단계를 다시 실행</div>
+        </div>
+        <div style="position:absolute; left:1190px; right:120px; top:350px">
+            <table class="form reveal d4">
+                <tr><th colspan="2">이럴 때는 멈추고 사람을 부릅니다</th></tr>
+                <tr><td class="k">결과 0건</td><td>검색 결과가 없을 때</td></tr>
+                <tr><td class="k">오류 화면</td><td>오류 메시지가 뜰 때</td></tr>
+                <tr><td class="k">다른 화면</td><td>녹화 때와 다른 페이지</td></tr>
+                <tr><td class="k">금융 거래</td><td>매수 · 매도 · 주문 · 이체 버튼은 누르지 않음</td></tr>
+            </table>
+            <div class="stamp" style="right:30px; top:-190px">중지</div>
         </div>
     </section>
 
-    <!-- ============ 08. 더 나아가 ============ -->
+    <!-- ============ 08. AI 직원 (차별점) ============ -->
     <section class="slide">
-        <div class="doc-head"><span><b>문서번호</b>NB-2026-007</span><span><b>항목</b>확장 기능</span><span class="pg"></span></div>
+        <div class="doc-head"><span><b>문서번호</b>NB-2026-007</span><span><b>항목</b>차별점 · AI 직원</span><span class="pg"></span></div>
         <div class="title-block">
-            <span class="label reveal d1">06 확장 기능</span>
-            <h2 class="reveal d2">하나의 업무에서 <em>업무 묶음</em>까지</h2>
-            <p class="lead reveal d3">만들어 둔 매크로를 연결하고, 맡기고, 말로 고칠 수 있습니다.</p>
+            <span class="label reveal d1" style="background:var(--red)">06 냥비서만의 차별점</span>
+            <h2 class="reveal d2">만든 업무를 <em>AI 직원</em>에게 맡깁니다</h2>
         </div>
-        <div class="body grid c4">
-            <div class="card reveal d3"><span class="tag">AI STAFF</span><h3>AI 직원</h3><p>여러 업무를 묶어 맡기고 지시·결재·예약 근무. 첫 근무는 사람이 결재하고, 성공하면 검증된 업무가 됩니다.</p></div>
-            <div class="card reveal d4"><span class="tag">CHAIN</span><h3>업무 연결</h3><p>A 업무의 결과 파일을 B 업무의 입력 파일로 넘겨 한 번에 실행합니다.</p></div>
-            <div class="card reveal d5"><span class="tag">TALK</span><h3>말로 고치기 · 물어보기</h3><p>"담당자를 박예시로"라고 말하면 변경안을 만들고, 시험 실행이 통과해야 적용을 권합니다.</p></div>
-            <div class="card reveal d6"><span class="tag">PORTAL</span><h3>부서 매뉴얼 포털</h3><p>별도 서버. 부서 단위로 매뉴얼을 모으고 권한·버전·기록을 관리합니다. 개인 도우미는 내 PC에.</p></div>
+        <div class="stamp" style="right:150px; top:150px">차별점</div>
+        <div class="shot natural reveal d3" style="left:120px; top:340px; width:1160px">
+            <img src="static/img/screenshot/KakaoTalk_20261213_201346237.png" alt="AI 직원 현황판: 증시 데이터 수집 직원 2명과 인사이트 도출 직원이 완료 보고를 올린 화면">
+            <div class="pin" style="left:89.6%; top:13.6%">1</div>
+            <div class="pin" style="left:40.6%; top:41.6%">2</div>
+            <div class="pin" style="left:72.9%; top:50.6%">3</div>
+            <div class="pin" style="left:43.2%; top:13.4%">4</div>
+        </div>
+        <ol class="steps filled reveal d4" style="position:absolute; left:1340px; right:110px; top:350px">
+            <li><span class="n">1</span><div><b>직원 고용</b>매크로 여러 개를 묶어 한 직원에게</div></li>
+            <li><span class="n">2</span><div><b>지시 · 예약 근무</b>말로 지시하거나 시간을 정해 두면 알아서</div></li>
+            <li><span class="n">3</span><div><b>완료 보고</b>결과 파일에 AI가 쓴 인사이트 보고서까지</div></li>
+            <li><span class="n">4</span><div><b>결재</b>첫 근무는 사람이 결재, 성공하면 검증된 업무</div></li>
+        </ol>
+        <p class="reveal d5" style="position:absolute; left:1340px; right:110px; top:880px; font-family:var(--font-mono); font-size:20px; color:var(--red)">시연: 증시 데이터 수집 → 인사이트 보고서</p>
+    </section>
+
+    <!-- ============ 09. 그 밖의 기능 ============ -->
+    <section class="slide">
+        <div class="doc-head"><span><b>문서번호</b>NB-2026-008</span><span><b>항목</b>그 밖의 기능</span><span class="pg"></span></div>
+        <div class="title-block">
+            <span class="label reveal d1">07 그 밖의 기능</span>
+            <h2 class="reveal d2">묻고, 말로 고치고, <em>모아 둡니다</em></h2>
+            <p class="lead reveal d3">업무 연결(A 결과 → B 입력)과 부서 매뉴얼 포털(별도 서버)도 함께 들어 있습니다.</p>
+        </div>
+        <div class="shot reveal d3" style="left:120px; top:420px; width:800px; height:520px">
+            <img src="static/img/screenshot/KakaoTalk_20261213_201259414.png" alt="매뉴얼에 물어보기와 말로 고치기 입력 화면">
+            <div class="cap">매뉴얼에 물어보기 · 말로 고치기</div>
+        </div>
+        <div class="shot reveal d4" style="left:1000px; top:420px; width:800px; height:520px">
+            <img src="static/img/screenshot/KakaoTalk_20261213_201616608.png" alt="내 매뉴얼 정리 화면: 분류, 검색, PDF">
+            <div class="cap">내 매뉴얼 정리 — 분류 · 검색 · PDF</div>
         </div>
     </section>
 
-    <!-- ============ 09. 안전과 데이터 ============ -->
+    <!-- ============ 10. 안전과 데이터 ============ -->
     <section class="slide">
-        <div class="doc-head"><span><b>문서번호</b>NB-2026-008</span><span><b>항목</b>안전과 데이터</span><span class="pg"></span></div>
+        <div class="doc-head"><span><b>문서번호</b>NB-2026-009</span><span><b>항목</b>안전과 데이터</span><span class="pg"></span></div>
         <div class="title-block">
-            <span class="label reveal d1">07 안전과 데이터</span>
+            <span class="label reveal d1">08 안전과 데이터</span>
             <h2 class="reveal d2">업무 도구라서, <em>지킬 것</em>부터 정했습니다</h2>
         </div>
         <div class="body grid c2" style="top:380px; gap:70px">
@@ -222,11 +238,11 @@
         </div>
     </section>
 
-    <!-- ============ 10. 평가 ============ -->
+    <!-- ============ 11. 평가 ============ -->
     <section class="slide">
-        <div class="doc-head"><span><b>문서번호</b>NB-2026-009</span><span><b>항목</b>평가</span><span class="pg"></span></div>
+        <div class="doc-head"><span><b>문서번호</b>NB-2026-010</span><span><b>항목</b>평가</span><span class="pg"></span></div>
         <div class="title-block" style="right:1000px">
-            <span class="label reveal d1">08 평가</span>
+            <span class="label reveal d1">09 평가</span>
             <h2 class="reveal d2">재실행 성공률<br><em>33% → 100%</em></h2>
         </div>
         <div class="reveal d3" style="position:absolute; left:120px; top:460px; width:700px">
@@ -260,7 +276,7 @@
         </div>
     </section>
 
-    <!-- ============ 11. 기술 시연 영상 ============
+    <!-- ============ 12. 기술 시연 영상 ============
          영상 파일: static/demo.mp4 -->
     <section class="slide video-slide" aria-label="기술 시연 영상">
         <div class="doc-head"><span class="video-title">시연 영상</span><span><b>첨부 2</b>영상</span><span class="pg"></span></div>
@@ -275,7 +291,7 @@
         </div>
     </section>
 
-    <!-- ============ 12. 아웃트로 영상 ============
+    <!-- ============ 13. 아웃트로 영상 ============
          영상 파일: static/outro.mp4 -->
     <section class="slide video-slide" aria-label="아웃트로 영상">
         <div class="doc-head"><span class="video-title">Outro</span><span><b>첨부 3</b>영상</span><span class="pg"></span></div>
