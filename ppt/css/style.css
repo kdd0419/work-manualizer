@@ -604,7 +604,7 @@ ul.dash li::before { content: '—'; position: absolute; left: 0; color: var(--i
 /* ===========================================
    영상 슬라이드
    =========================================== */
-/* 머리글 제목 (Intro / 시연 영상 / Outro) */
+/* 머리글 제목 (Intro / 시연 영상) */
 .video-title {
     font-family: var(--font-display);
     font-weight: 800;
@@ -937,3 +937,8 @@ body:hover .counter { opacity: 1; }
 .edit-toggle.active { background: var(--red); color: #fff; border-color: var(--red); }
 
 body.editing [contenteditable="true"] { outline: 2px dashed rgba(210, 65, 47, 0.5); outline-offset: 4px; }
+
+/* 가로로 놓는 단계 목록 (사용 흐름 슬라이드) */
+.steps.row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 30px; }
+.steps.row li { margin-bottom: 0; font-size: 22px; }
+.steps.row li b { font-size: 28px; }

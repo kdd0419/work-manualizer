@@ -4,13 +4,12 @@
 
 ```
 ppt/
-  index.html        슬라이드 13장 (내용은 여기서 고침)
+  index.html        슬라이드 12장 (내용은 여기서 고침)
   css/style.css     디자인 (색·글꼴은 맨 위 :root 변수)
   js/deck.js        넘기기, 영상 재생, 편집 모드
   static/
     intro.mp4       01 Intro 영상    ← 넣을 파일
     demo.mp4        12 시연 영상     ← 넣을 파일
-    outro.mp4       13 Outro 영상    ← 넣을 파일
     img/            마스코트, screenshot/ 시연 화면 캡처
 ```
 
