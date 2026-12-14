@@ -111,7 +111,7 @@ AI가 판단 기준을 되묻고, 그 답을 매뉴얼의 판단 기준·예외 
 | --- | --- | --- |
 | 박영훈 | 산업융합학부 정보공학전공 |  |
 | 서예나 | 산업융합학부 정보공학전공 |  |
-| 이소민 | 산업융합학부 경영공학전공 | leesomin88@hanyang.ac.kr |
+| 이소민 | 산업융합학부 정보공학전공 | leesomin88@hanyang.ac.kr |
 | 김동국 | 산업융합학부 정보공학전공 | kdd0419@hanyang.ac.kr |
 
 버그나 아이디어, 써 본 소감은 [Issues](https://github.com/kdd0419/work-manualizer/issues)에 남겨 주세요. 다음 버전에 반영하겠습니다.
