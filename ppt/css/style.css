@@ -680,24 +680,56 @@ ul.dash li::before { content: '—'; position: absolute; left: 0; color: var(--i
 
 /* 위치 막대가 있는 영상은 액자를 조금 줄여 막대 자리를 만든다 (16:9 유지) */
 .video-slide:has(.video-seek) .video-box {
-    left: 288px;
-    width: 1344px;
-    height: 756px;
+    left: 320px;
+    width: 1280px;
+    height: 720px;    /* 챕터 이름표 자리까지 만들려고 한 번 더 줄임 */
 }
 
 /* 영상 액자 아래 재생 위치 막대 (지난 부분은 도장 색) */
 .video-seek {
     position: absolute;
-    left: 288px;
+    left: 320px;
     top: 950px;
-    width: 1344px;
+    width: 1280px;
     display: flex;
     align-items: center;
     gap: 28px;
 }
 
+.video-seek .track { flex: 1; position: relative; display: flex; }
+
+/* 챕터 이름표: 막대 위, 시작 지점에 세로 눈금 */
+.video-seek .chapters { position: absolute; left: 0; right: 0; bottom: 100%; height: 0; }
+
+.video-seek .chapter {
+    position: absolute;
+    bottom: 6px;
+    padding: 0 0 4px 8px;
+    border: 0;
+    border-left: 2px solid var(--ink);
+    background: none;
+    font-family: var(--font-body);
+    font-size: 19px;
+    line-height: 1.2;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.video-seek .chapter::after {           /* 막대를 가로지르는 눈금 */
+    content: '';
+    position: absolute;
+    left: -2px;
+    top: 100%;
+    height: 22px;
+    border-left: 2px solid var(--ink);
+}
+
+.video-seek .chapter.on { color: var(--red); font-weight: 700; }
+
 .video-seek input {
     flex: 1;
+    width: 100%;
     height: 12px;
     -webkit-appearance: none;
     appearance: none;

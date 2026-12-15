@@ -70,14 +70,38 @@ class SlidePresentation {
             if (!seek) return;
             const time = slide.querySelector('.video-seek .time');
             const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+            // 챕터: data-chapters="초:이름,..." → 막대 위 이름표 (지금 구간은 강조)
+            const box = slide.querySelector('.video-seek .chapters');
+            const chapters = (slide.querySelector('.video-seek').dataset.chapters || '')
+                .split(',').filter(Boolean).map(c => {
+                    const [t, ...name] = c.split(':');
+                    return { t: Number(t), name: name.join(':').trim() };
+                });
+            const drawChapters = () => {
+                const d = video.duration;
+                if (!d || !box || box.childElementCount) return;
+                chapters.forEach(ch => {
+                    const el = document.createElement('button');
+                    el.className = 'chapter';
+                    el.textContent = ch.name;
+                    el.title = `${fmt(ch.t)} ${ch.name}`;
+                    // 막대 손잡이 폭(28px)만큼 양 끝이 안쪽이라 같은 비율로 맞춘다
+                    el.style.left = `calc(14px + (100% - 28px) * ${ch.t / d})`;
+                    el.addEventListener('click', () => { video.currentTime = ch.t; el.blur(); });
+                    box.appendChild(el);
+                });
+            };
             const update = () => {
                 const d = video.duration || 0;
                 if (d) seek.value = (video.currentTime / d) * 1000;
                 seek.style.setProperty('--pct', `${seek.value / 10}%`);
                 time.textContent = `${fmt(video.currentTime)} / ${fmt(d)}`;
+                const now = chapters.filter(ch => ch.t <= video.currentTime).length - 1;
+                if (box) [...box.children].forEach((el, i) => el.classList.toggle('on', i === now));
             };
             video.addEventListener('timeupdate', update);
-            video.addEventListener('loadedmetadata', update);
+            video.addEventListener('loadedmetadata', () => { drawChapters(); update(); });
+            if (video.readyState >= 1) { drawChapters(); update(); }
             seek.addEventListener('input', () => {
                 if (video.duration) video.currentTime = (seek.value / 1000) * video.duration;
                 update();

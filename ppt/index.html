@@ -299,8 +299,12 @@
             <p><code>ppt/static/demo.mp4</code> 를 넣으면 여기서 재생됩니다</p>
         </div></div>
         </div>
-        <div class="video-seek">
-            <input type="range" min="0" max="1000" value="0" step="1" aria-label="재생 위치">
+        <!-- 챕터: "초:이름" 을 쉼표로 구분 (재생 막대 위에 표시, 누르면 그 위치로 이동) -->
+        <div class="video-seek" data-chapters="0:녹화,12:재무제표,27:엑셀 입력,37:AI 해석,54:매크로 실행">
+            <div class="track">
+                <div class="chapters"></div>
+                <input type="range" min="0" max="1000" value="0" step="1" aria-label="재생 위치">
+            </div>
             <span class="time">0:00 / 0:00</span>
         </div>
     </section>
