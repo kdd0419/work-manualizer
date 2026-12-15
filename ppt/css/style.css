@@ -940,6 +940,7 @@ ul.dash li::before { content: '—'; position: absolute; left: 0; color: var(--i
 
 /* 평가 슬라이드의 플랫폼별 홍보 성과 카드 */
 .promo-grid .card h3 { font-size: 30px; margin-bottom: 4px; }
+.promo-grid .card h3 em { font-style: normal; color: var(--red); }
 .promo-grid .card .big {
     font-family: var(--font-display);
     font-weight: 800;
