@@ -19,17 +19,24 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+# 올리기(build)와 배포(deploy)를 다른 작업으로 나눈다.
+# 같은 작업에서 바로 배포하면 방금 올린 묶음을 못 찾는 경우가 있다 ("No artifacts named github-pages").
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ppt
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
