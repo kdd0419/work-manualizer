@@ -6,7 +6,6 @@ AI는 고르고 채우기만 한다. 코드가 검사한다:
   - 파일 값이 고를 수 있는 파일 목록에 있는지 (파일 이름만 말해도 목록에서 찾아 줌, 없으면 '확인 필요')
 저장·결재는 하지 않는다. 팀장이 지시 창에서 확인하고 [결재 올리기]를 누른다.
 """
-import json
 from datetime import date
 
 from .common import fill_prompt, load_prompt

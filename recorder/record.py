@@ -10,6 +10,7 @@
   recordings/<...>/downloads/<다운로드 파일>
 """
 import argparse
+import asyncio
 import base64
 import json
 import re
@@ -21,6 +22,11 @@ from pathlib import Path
 from typing import Callable
 
 from playwright.sync_api import Page, sync_playwright
+
+from recorder import privacy
+
+# 페이지가 닫히는 중에 캡처·확인하면 Playwright가 CancelledError를 낸다(Exception이 아님) → 일반 오류처럼 넘긴다
+_ERRORS = (Exception, asyncio.CancelledError)
 
 ROOT = Path(__file__).resolve().parent.parent
 RECORDINGS_DIR = ROOT / "recordings"
@@ -37,8 +43,10 @@ def safe_name(name: str) -> str:
 class Recorder:
     """이벤트를 순번·스크린샷과 함께 모아 events.json으로 저장한다."""
 
-    def __init__(self, out_dir: Path, log: Callable[[str], None] = print):
+    def __init__(self, out_dir: Path, log: Callable[[str], None] = print, mask: bool = True):
         self.out_dir = out_dir
+        self.mask = mask        # 🔒 사진 찍을 때 개인정보 칸·글자를 검게 칠함
+        self.masked = 0         # 칠한 곳 수
         self.shot_dir = out_dir / "screenshots"
         self.dl_dir = out_dir / "downloads"
         self.shot_dir.mkdir(parents=True, exist_ok=True)
@@ -50,6 +58,9 @@ class Recorder:
         self._loaded: dict[int, str] = {}       # 페이지별 로딩이 끝난 주소
         self._nav_queue: list[list] = []        # [page, 이동 이벤트, 찍을 시각(None=로딩 전)]
         self._pre: dict[int, tuple[Path, float]] = {}   # 누르는 순간 미리 찍어 둔 화면 (페이지별)
+        self._dl_queue: list = []               # 저장할 다운로드 (이벤트 처리 안에서 기다리지 않도록 flush에서 저장)
+        self._inject_check: dict[int, Page] = {}   # 감지 스크립트가 붙었는지 확인할 페이지
+        self.inject_src = INJECT_JS.read_text(encoding="utf-8")
 
     # ------------------------------------------------------------ 스크린샷 시점
     # 1) 클릭: 마우스를 '누르는 순간'(pointerdown) 미리 찍어 둔다. 클릭 순간에 찍으면 이미 페이지 이동이
@@ -109,6 +120,10 @@ class Recorder:
 
     def flush(self, force: bool = False) -> None:
         """찍을 때가 된 페이지 이동 스크린샷을 찍는다 (녹화기 바깥 반복에서 주기적으로 부름)."""
+        if self._dl_queue:
+            self.save_downloads()
+        if self._inject_check:
+            self.ensure_injected()
         now = time.monotonic()
         keep = []
         for item in self._nav_queue:
@@ -136,8 +151,15 @@ class Recorder:
         path = self.out_dir / rel
         if not self._cdp_shot(page, path):
             try:   # 예비 방법 (글꼴 로딩을 기다리므로 느릴 수 있음)
+                found = None
+                if self.mask:
+                    try:
+                        found = page.evaluate(privacy.WEB_JS)
+                    except _ERRORS:
+                        pass
                 page.screenshot(path=str(path), type="jpeg", quality=JPEG_QUALITY, timeout=5000, caret="hide")
-            except Exception as e:  # 페이지가 닫히는 중이면 스크린샷 생략
+                self._pii_paint(path, found)
+            except _ERRORS as e:  # 페이지가 닫히는 중이면 스크린샷 생략
                 self.log(f"  (스크린샷 실패: {e.__class__.__name__})")
                 return ""
         if rect:
@@ -154,13 +176,36 @@ class Recorder:
             key = id(page)
             if key not in self._cdp:
                 self._cdp[key] = page.context.new_cdp_session(page)
+            found = self._pii_find(self._cdp[key]) if self.mask else None
             res = self._cdp[key].send("Page.captureScreenshot",
                                       {"format": "jpeg", "quality": JPEG_QUALITY, "fromSurface": True})
             path.write_bytes(base64.b64decode(res["data"]))
+            self._pii_paint(path, found)
             return True
-        except Exception:
+        except _ERRORS:
             self._cdp.pop(id(page), None)
             return False
+
+    def _pii_find(self, cdp) -> dict | None:
+        """🔒 찍기 직전 화면에서 개인정보 칸·글자 위치를 찾는다 (CDP로 — 이벤트 처리 안에서도 멈추지 않음)."""
+        try:
+            r = cdp.send("Runtime.evaluate", {"expression": privacy.WEB_JS, "returnByValue": True})
+            return (r.get("result") or {}).get("value")
+        except _ERRORS:
+            return None
+
+    def _pii_paint(self, path: Path, found: dict | None) -> None:
+        """찾은 위치를 사진에 검게 칠한다 (화면 배율은 사진 너비 ÷ 화면 너비로 맞춤)."""
+        if not found or not found.get("boxes"):
+            return
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                scale = im.width / max(1, float(found.get("w") or im.width))
+            n = privacy.mask_file(path, found["boxes"], scale, JPEG_QUALITY)
+            self.masked += n
+        except _ERRORS as e:
+            self.log(f"  (개인정보 가리기 실패: {e.__class__.__name__})")
 
     def add(self, page: Page, data: dict) -> None:
         """이벤트 하나를 기록한다.
@@ -173,7 +218,7 @@ class Recorder:
         event = {"seq": len(self.events) + 1,
                  "time": datetime.now().isoformat(timespec="milliseconds"), **data}
         event.pop("ts", None)
-        rect = event.pop("rect", None) if data.get("type") in ("click", "input", "change") else None
+        rect = event.pop("rect", None) if data.get("type") in ("click", "input", "change", "enter") else None
         event.pop("rect", None)
         seq = event["seq"]
         self.events.append(event)
@@ -186,7 +231,7 @@ class Recorder:
         else:
             if kind in ("input", "change"):
                 self._catch_up(page)
-            if kind in ("click", "submit"):
+            if kind in ("click", "submit", "enter"):
                 event["screenshot"] = self._take_pre(page, seq)
             if not event["screenshot"]:
                 event["screenshot"] = self._screenshot(page, seq)
@@ -208,16 +253,46 @@ class Recorder:
     def on_load(self, page: Page) -> None:
         """페이지 로딩이 끝났음을 기억한다 (스크린샷은 조금 뒤 flush에서)."""
         self._loaded[id(page)] = page.url
+        self._inject_check[id(page)] = page
+
+    def ensure_injected(self) -> None:
+        """감지 스크립트가 빠진 화면에 직접 붙인다.
+
+        window.open으로 열린 팝업에는 Playwright의 자동 주입(add_init_script)이 실행되지 않아
+        팝업 안의 클릭이 기록되지 않았다. 스크립트는 두 번 붙어도 한 번만 동작한다.
+        """
+        pages, self._inject_check = list(self._inject_check.values()), {}
+        for page in pages:
+            try:
+                if page.is_closed():
+                    continue
+                for fr in page.frames:
+                    try:
+                        fr.evaluate(self.inject_src)
+                    except _ERRORS:
+                        pass
+            except _ERRORS:
+                pass
 
     def on_download(self, page: Page, download) -> None:
-        """다운로드 파일을 저장하고 파일명을 기록한다."""
+        """다운로드를 기록한다. 파일 저장(다 받을 때까지 기다림)은 바깥 반복의 flush에서 한다."""
         filename = download.suggested_filename
+        self._dl_queue.append((download, filename))
         try:
-            download.save_as(str(self.dl_dir / filename))
-        except Exception as e:
-            self.log(f"  (다운로드 저장 실패: {e})")
-        self.add(page, {"type": "download", "filename": filename,
-                        "url": page.url, "title": _safe_title(page)})
+            url = page.url
+        except _ERRORS:
+            url = ""
+        self.add(page, {"type": "download", "filename": filename, "url": url, "title": ""})
+
+    def save_downloads(self) -> None:
+        """기록해 둔 다운로드 파일을 녹화 폴더에 저장한다."""
+        while self._dl_queue:
+            download, filename = self._dl_queue.pop(0)
+            try:
+                download.save_as(str(self.dl_dir / filename))
+                self.log(f"  ⬇ 다운로드 저장: {filename}")
+            except _ERRORS as e:
+                self.log(f"  (다운로드 저장 실패: {e})")
 
 
 class _HumanPage:
@@ -264,7 +339,7 @@ class _HumanPage:
                 break
         try:
             page.wait_for_load_state("load", timeout=10000)
-        except Exception:
+        except _ERRORS:
             pass
         self._idle(500)                   # 이동한 화면 스크린샷이 찍힐 시간
 
@@ -281,7 +356,7 @@ def _mark(path: Path, rect: dict) -> None:
             box = [max(x - 4, 1), max(y - 4, 1), min(x + w + 4, im.width - 2), min(y + h + 4, im.height - 2)]
             ImageDraw.Draw(im).rounded_rectangle(box, radius=6, outline=(239, 68, 68), width=3)
             im.save(path, "JPEG", quality=JPEG_QUALITY)
-    except Exception:
+    except _ERRORS:
         pass
 
 
@@ -289,21 +364,22 @@ def _safe_title(page: Page) -> str:
     """페이지 제목 (이동 중이면 빈 문자열)."""
     try:
         return page.title()
-    except Exception:
+    except _ERRORS:
         return ""
 
 
 def record(url: str, name: str, headless: bool = False,
            script: Callable[[Page], None] | None = None,
-           wait_stdin: bool = True, log: Callable[[str], None] = print) -> Path:
+           wait_stdin: bool = True, log: Callable[[str], None] = print, mask: bool = True) -> Path:
     """녹화를 실행하고 녹화 폴더 경로를 돌려준다.
 
     script를 주면 사람 대신 그 함수가 페이지를 조작하고, 끝나면 녹화를 종료한다(평가·테스트용).
+    mask: 🔒 사진에서 개인정보 칸·글자를 자동으로 검게 칠함 (기본 켬)
     """
     started = datetime.now()
     rec_id = f"{safe_name(name)}_{started:%Y%m%d_%H%M%S}"
     out_dir = RECORDINGS_DIR / rec_id
-    rec = Recorder(out_dir, log)
+    rec = Recorder(out_dir, log, mask)
     stop = threading.Event()
 
     with sync_playwright() as p:
@@ -324,6 +400,7 @@ def record(url: str, name: str, headless: bool = False,
                     lambda frame: rec.on_navigate(page, frame.url) if frame == page.main_frame else None)
             page.on("download", lambda d: rec.on_download(page, d))
             page.on("load", lambda _: rec.on_load(page))
+            page.on("domcontentloaded", lambda _: rec._inject_check.__setitem__(id(page), page))
             page.on("close", lambda _: stop.set() if not context.pages else None)
             # 새 탭은 붙이기 전에 첫 페이지 이동(과 로딩)이 끝났을 수 있음 → 지금 주소를 바로 기록
             if page.url and not page.url.startswith("about:"):
@@ -331,7 +408,7 @@ def record(url: str, name: str, headless: bool = False,
                 try:
                     if page.evaluate("document.readyState") == "complete":
                         rec.on_load(page)
-                except Exception:
+                except _ERRORS:
                     pass
 
         context.on("page", attach)
@@ -362,17 +439,17 @@ def record(url: str, name: str, headless: bool = False,
                 try:
                     pages[0].wait_for_timeout(100)   # Playwright 이벤트 처리를 위해 대기
                     rec.flush()                      # 찍을 때가 된 페이지 이동 스크린샷
-                except Exception:
+                except _ERRORS:
                     break
         try:
             rec.flush(force=True)                    # 끝나기 전에 남은 스크린샷
-        except Exception:
+        except _ERRORS:
             pass
         for f in rec.shot_dir.glob("_pre_*.jpg"):    # 쓰이지 않은 미리 찍은 화면 정리
             f.unlink(missing_ok=True)
         try:
             browser.close()
-        except Exception:
+        except _ERRORS:
             pass
 
     meta = {
@@ -383,9 +460,12 @@ def record(url: str, name: str, headless: bool = False,
         "ended_at": datetime.now().isoformat(timespec="seconds"),
         "viewport": VIEWPORT,
         "event_count": len(rec.events),
+        "pii_mask": mask, "pii_masked": rec.masked,
         "events": rec.events,
     }
     (out_dir / "events.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    if rec.masked:
+        log(f"🔒 사진 속 개인정보 {rec.masked}곳을 자동으로 가렸습니다")
     log(f"녹화 종료: 이벤트 {len(rec.events)}개 → {out_dir / 'events.json'}")
     return out_dir
 
@@ -395,8 +475,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="브라우저 업무 녹화기")
     parser.add_argument("--url", default="http://localhost:5000", help="시작 주소")
     parser.add_argument("--name", required=True, help="녹화 이름 (예: 위탁업체점검조회)")
+    parser.add_argument("--no-mask", action="store_true", help="사진 속 개인정보 자동 가리기 끄기")
     args = parser.parse_args()
-    record(args.url, args.name)
+    record(args.url, args.name, mask=not args.no_mask)
 
 
 if __name__ == "__main__":

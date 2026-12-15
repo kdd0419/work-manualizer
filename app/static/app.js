@@ -11,9 +11,25 @@ async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', headers: { 'Content-Type': 'application/json' } };
   if (opts.body) { init.method = opts.method || 'POST'; init.body = JSON.stringify(opts.body); }
   const res = await fetch(path, init);
+  checkUiVersion(res.headers.get('X-UI-Version'));
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
   return data;
+}
+
+// 프로그램 화면이 고쳐졌는데 예전 화면을 쓰고 있으면 위쪽에 새로고침 안내 (작업 중일 수 있어 자동으로 새로고침하지 않음)
+function checkUiVersion(v) {
+  if (!v) return;
+  if (!state.uiVersion) {   // 이 화면이 받은 버전 (app.js 주소의 ?v=), 없으면 처음 받은 응답 기준
+    const m = (($('script[src*="app.js"]') || {}).src || '').match(/[?&]v=(\d+)/);
+    state.uiVersion = m ? m[1] : v;
+  }
+  if (v === state.uiVersion || $('#ui-stale')) return;
+  const bar = document.createElement('div');
+  bar.id = 'ui-stale';
+  bar.innerHTML = '🔄 프로그램 화면이 새로 바뀌었습니다. <button class="sm primary">새로고침</button> <small>(하던 작업 창은 닫힙니다)</small>';
+  bar.querySelector('button').onclick = () => location.reload();
+  document.body.prepend(bar);
 }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
@@ -80,7 +96,7 @@ function confetti() {
 }
 
 // 오래 걸리는 작업 실행: 로그를 실시간으로 보여 주고, 끝나면 작업 정보를 돌려준다
-async function runJob(body, prefix, buttons = [], label = '작업', onStart = null) {
+async function runJob(body, prefix, buttons = [], label = '작업', onStart = null, onPoll = null, attachId = null) {
   const box = $(`#${prefix}-job`), badge = $(`#${prefix}-badge`), msg = $(`#${prefix}-msg`), log = $(`#${prefix}-log`);
   box.hidden = false; box.classList.remove('finished'); log.textContent = ''; msg.textContent = '';
   badge.className = 'badge running'; badge.textContent = '진행 중';
@@ -88,13 +104,14 @@ async function runJob(body, prefix, buttons = [], label = '작업', onStart = nu
   buttons.forEach((b) => (b.disabled = true));
   if (main) { main.disabled = false; main.classList.add('loading'); }
   try {
-    const { id } = await api('/api/jobs', { body });
+    const { id } = attachId ? { id: attachId } : await api('/api/jobs', { body });   // attachId: 이미 돌고 있는 작업을 다시 지켜봄
     if (onStart) onStart(id);
     while (true) {
       await sleep(700);
       const job = await api(`/api/jobs/${id}`);
       log.textContent = job.log.join('\n');
       log.scrollTop = log.scrollHeight;
+      if (onPoll) onPoll(job, id);
       if (job.status !== 'running') {
         badge.className = `badge ${job.status}`;
         badge.textContent = job.status === 'done' ? '완료' : '실패';
@@ -163,8 +180,7 @@ async function openAiSettings(sel = null) {
     ${p === 'ollama' ? `<div class="ollama-box" id="ai-ollama"><p class="hint">내 PC의 Ollama를 확인하는 중…</p></div>
       <table class="ai-status"><thead><tr><th>추천 모델</th><th>받는 용량</th><th>쓰임</th><th>사진</th></tr></thead><tbody>
       ${s.ollama_recommended.map((m) => `<tr><td><code>${esc(m.name)}</code></td><td>${esc(m.size)}</td><td>${esc(m.use)}</td><td>${m.vision ? '읽음' : '—'}</td></tr>`).join('')}</tbody></table>
-      <p class="sm-note">💡 키·요금이 없고 데이터가 PC 밖으로 나가지 않아 내부 정보에 안전합니다. 다만 <b>PC 사양에 따라 느릴 수 있고</b>, Claude·Gemini보다 품질이 낮아
-        <b>AI 직원 첫 근무(화면 직접 조작)</b>처럼 어려운 일은 잘 안 될 수 있습니다. 사진을 못 읽는 모델이면 고급 설정의 '화면 사진 보내기'를 끄세요.</p>` : `
+      <p class="sm-note">💡 무료·외부 전송 없음. PC 사양에 따라 느릴 수 있습니다.</p>` : `
     <label>API 키 <small>${s.keys[p] ? `지금 키: ${esc(s.keys[p])} — 바꿀 때만 새로 넣으세요` : p === 'openai' ? '키 없이 열려 있으면 비워 두세요' : '아직 없음'}</small>
       <input id="ai-key" type="password" autocomplete="off" placeholder="${p === 'claude' ? 'sk-ant-…' : p === 'gemini' ? 'AIza…' : '(선택)'}"></label>`}
     <div class="form-grid">
@@ -181,10 +197,9 @@ async function openAiSettings(sel = null) {
     <div class="actions"><button class="ghost" id="ai-list">↻ 이 키로 쓸 수 있는 모델 받기</button><span class="spacer"></span>
       <button class="ghost" id="ai-save">저장</button><button class="primary" id="ai-save-test">저장하고 연결 확인</button></div>
     <p class="hint" id="ai-result"></p>
-    <div class="vlabel">📊 AI 상태판 <small class="hint">지금 설정의 모델 · 오늘 호출 수</small> <a href="#" id="ai-refresh">↻</a></div>
+    <div class="vlabel">📊 AI 상태판 <a href="#" id="ai-refresh">↻</a></div>
     <div class="table-wrap"><table class="ai-status"><thead><tr><th>모델</th><th>상태</th><th class="num">오늘 성공</th><th class="num">오늘 실패</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="4" class="hint">아직 기록이 없습니다</td></tr>'}</tbody></table></div>
-    <p class="hint">한도 초과·혼잡이 나면 그 모델을 잠시(한도 초과 15분·혼잡 3분) 쉬게 하고 예비 모델로 넘어갑니다. 무료 Gemini 한도는 다음 날 다시 채워집니다.</p>`);
+      <tbody>${rows || '<tr><td colspan="4" class="hint">아직 기록이 없습니다</td></tr>'}</tbody></table></div>`);
   $$('#sm-body input[name=aip]').forEach((r) => (r.onchange = () => openAiSettings(r.value)));
   $('#ai-refresh').onclick = (e) => { e.preventDefault(); openAiSettings(p); };
   if (p === 'ollama') {   // 내 PC의 Ollama 확인 (설치는 하지 않음)
@@ -232,6 +247,10 @@ async function openAiSettings(sel = null) {
   };
   $('#ai-save').onclick = () => save(false);
   $('#ai-save-test').onclick = () => save(true);
+  // 모델 칸: 이미 값이 있으면 브라우저가 그 글자와 맞는 항목만 보여 줌 → 누르는 동안 비워 전체 목록을 보이고, 안 고르면 원래 값으로
+  const mi = $('#ai-model');
+  mi.onfocus = () => { mi.placeholder = mi.value; mi.dataset.prev = mi.value; mi.value = ''; };
+  mi.onblur = () => { if (!mi.value.trim()) mi.value = mi.dataset.prev || ''; mi.placeholder = ''; };
   $('#ai-list').onclick = async () => {
     if (!same) { $('#ai-result').textContent = '먼저 이 연결 방식으로 저장한 뒤 모델 목록을 받을 수 있습니다.'; return; }
     try {
@@ -297,7 +316,7 @@ function showTab(name) {
   if (name === 'guide') loadGuide();
   if (name === 'record') loadRecordings();
   if (name === 'analyze' || name === 'manual') loadRecordings().then(loadDetail);
-  if (name === 'run') loadMacros();
+  if (name === 'run') loadMacros().then(reattachRun);
   if (name === 'library') loadLibrary();
   if (name === 'staff') { state.staffHtml = ''; loadStaff(); }
   try { localStorage.setItem('tab', name); } catch (e) {}
@@ -452,11 +471,6 @@ const KIND_NAME = { web: '웹 녹화', excel: '엑셀 녹화', window: '창 녹�
 
 // 녹화 진행 상태 막대 (해석 → 매크로 → 매뉴얼)
 function pipeline(r) {
-  if (r.kind === 'window') {   // 창 녹화는 매크로 없이 해석 → 매뉴얼
-    const n = [r.interpreted, r.manual].filter(Boolean).length;
-    return `<div class="pipeline" title="해석 · 매뉴얼 (창 녹화는 매크로 없음)">${[r.interpreted, r.manual].map((d) => `<span class="pdot ${d ? 'done' : ''}"></span>`).join('')}
-      <small>${['녹화됨', '해석 완료', '매뉴얼 완료'][n]}</small></div>`;
-  }
   const done = [r.interpreted, r.macro, r.manual];
   const n = done.filter(Boolean).length;
   return `<div class="pipeline" title="해석 · 매크로 · 매뉴얼">${done.map((d) => `<span class="pdot ${d ? 'done' : ''}"></span>`).join('')}
@@ -494,92 +508,6 @@ async function loadRecordings() {
   ).join('') || '<option value="">녹화가 없습니다</option>';
 }
 
-// ---------------- 📝 녹화 없이 AI로 매뉴얼 만들기: 설명·참고 자료 → 되묻기 → 매뉴얼 (매뉴얼 탭에서 고치기·검토·물어보기·PDF)
-state.aim = {};
-async function openAiManual(keep = false) {
-  if (!keep) state.aim = {};
-  const a = state.aim;
-  openStaffModal('📝 녹화 없이 AI로 매뉴얼 만들기', `
-    ${state.hasKey ? '' : '<p class="warn">AI가 연결되어 있지 않아 쓸 수 없습니다 (.env에 AI 설정).</p>'}
-    <label>매뉴얼 이름 (업무 이름)<input id="am-title" maxlength="40" value="${esc(a.title || '')}" placeholder="예: 월말 법인카드 사용 내역 정산"></label>
-    <label>어떤 업무인가요? <small>처음 하는 사람에게 설명하듯 순서·화면·판단 기준을 적을수록 정확해집니다</small>
-      <textarea id="am-desc" rows="6" placeholder="예: 매달 말일에 그룹웨어 경비 메뉴에서 법인카드 사용 내역을 엑셀로 내려받아, 영수증이 없는 건을 표시하고 부서별 합계를 내서 재무팀에 메일로 보낸다. 10만원 넘는 건은 사유를 확인한다.">${esc(a.desc || '')}</textarea></label>
-    <details class="am-ref" ${a.pasted || (a.files || []).length ? 'open' : ''}><summary>📎 참고 자료 (선택) — 기존 문서·엑셀 양식·화면 사진</summary>
-      <label>붙여 넣을 글<textarea id="am-pasted" rows="3" placeholder="기존 업무 문서, 메일 내용 등을 붙여 넣으세요">${esc(a.pasted || '')}</textarea></label>
-      <label class="am-drop" id="am-drop"><input type="file" id="am-files" multiple accept=".txt,.md,.csv,.xlsx,.xlsm,.docx,.pdf,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden>
-        <b>파일을 끌어다 놓거나 눌러서 고르기</b><small>txt · md · csv · 엑셀 · 워드(docx) · PDF · 화면 사진 (최대 10개) — 사진은 매뉴얼 끝 '참고 화면'에도 들어갑니다</small>
-        <span id="am-names">${(a.files || []).map(esc).join(', ')}</span></label>
-    </details>
-    <p class="sm-note">AI가 애매한 부분을 먼저 묻고 매뉴얼을 씁니다. 설명에 없는 메뉴 이름·수치는 지어내지 않고 <b>[확인 필요]</b>로 표시합니다.
-      만든 매뉴얼은 ③ 매뉴얼 탭에서 고치기·수정 검토·물어보기·PDF를 그대로 쓸 수 있습니다.</p>
-    <div class="actions"><span class="spacer"></span><button class="primary" id="am-next" ${state.hasKey ? '' : 'disabled'}>💬 AI에게 설명하기</button></div>`);
-  const upload = async (files) => {
-    if (!files.length) return;
-    const fd = new FormData();
-    [...files].slice(0, 10).forEach((f) => fd.append('files', f, f.name));
-    $('#am-names').textContent = '올리는 중…';
-    try {
-      const res = await fetch('/api/ai-manual/files', { method: 'POST', body: fd });
-      const d = await res.json();
-      if (!res.ok) throw new Error(d.error || res.statusText);
-      a.token = d.token; a.files = d.files;
-      $('#am-names').textContent = d.files.length ? `✓ ${d.files.join(', ')}` : '읽을 수 있는 파일이 없습니다';
-    } catch (e) { $('#am-names').textContent = ''; toast(e.message, 'bad'); }
-  };
-  const drop = $('#am-drop');
-  $('#am-files').onchange = (e) => upload(e.target.files);
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
-  drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); upload(e.dataTransfer.files); };
-  $('#am-next').onclick = async (e) => {
-    Object.assign(a, { title: $('#am-title').value.trim(), desc: $('#am-desc').value.trim(), pasted: $('#am-pasted').value });
-    if (!a.title) { toast('매뉴얼 이름을 넣어 주세요', 'bad'); return; }
-    if (a.desc.length < 5) { toast('업무를 조금 더 자세히 설명해 주세요', 'bad'); return; }
-    const b = e.currentTarget; b.classList.add('loading'); b.disabled = true;
-    $('#sm-body .actions').insertAdjacentHTML('beforebegin', '<p class="hint" id="am-wait">AI가 설명과 참고 자료를 읽는 중입니다 (보통 5~30초)…</p>');
-    try {
-      a.clar = await api('/api/ai-manual/clarify', { body: { title: a.title, description: a.desc, pasted: a.pasted, token: a.token } });
-      aiManualAsk();
-    } catch (err) { toast(err.message, 'bad'); b.classList.remove('loading'); b.disabled = false; $('#am-wait')?.remove(); }
-  };
-}
-
-function aiManualAsk() {
-  const a = state.aim, c = a.clar;
-  openStaffModal('📝 AI 매뉴얼 · 되묻기', `
-    <div class="sm-note"><b>🤖 이렇게 이해했습니다</b><br>${esc(c.understood)}</div>
-    ${c.questions.length ? c.questions.map((q) => `
-      <div class="tk-q" data-q="${esc(q.id)}"><b>${esc(q.question)}</b>
-        <div class="tk-choices">${q.choices.map((ch) => `<label><input type="radio" name="${esc(q.id)}" value="${esc(ch)}" ${ch === q.default ? 'checked' : ''}><span>${esc(ch)}</span></label>`).join('')}
-          <label class="tk-own"><input type="radio" name="${esc(q.id)}" value="__own"><span>직접 입력</span></label></div>
-        <input class="tk-own-text" placeholder="직접 입력" hidden></div>`).join('')
-      : '<p class="hint">더 물어볼 것이 없습니다. 바로 매뉴얼을 쓰겠습니다.</p>'}
-    <div class="actions"><button class="ghost" id="am-back">← 설명 고치기</button><span class="spacer"></span><button class="primary" id="am-make">📝 매뉴얼 쓰기</button></div>`);
-  $$('#sm-body .tk-q').forEach((box) => $$('input[type=radio]', box).forEach((r) => (r.onchange = () => {
-    const own = $('.tk-own-text', box); own.hidden = r.value !== '__own'; if (!own.hidden) own.focus();
-  })));
-  $('#am-back').onclick = () => openAiManual(true);
-  $('#am-make').onclick = async (e) => {
-    const answers = c.questions.map((q) => {
-      const box = $(`#sm-body .tk-q[data-q="${CSS.escape(q.id)}"]`);
-      const v = $('input[type=radio]:checked', box)?.value;
-      return { question: q.question, answer: v === '__own' ? $('.tk-own-text', box).value.trim() : v || q.default };
-    });
-    const b = e.currentTarget; b.classList.add('loading'); b.disabled = true;
-    $('#sm-body .actions').insertAdjacentHTML('beforebegin', '<p class="hint" id="am-wait">AI가 매뉴얼을 쓰는 중입니다 (보통 20초~1분)…</p>');
-    try {
-      const r = await api('/api/ai-manual/create', { body: { title: a.title, description: a.desc, pasted: a.pasted, token: a.token, answers } });
-      closeStaffModal();
-      state.aim = {};
-      state.recId = r.id;
-      toast('매뉴얼을 만들었습니다. [확인 필요] 표시된 곳을 확인하고 고쳐 주세요', 'ok');
-      showTab('manual');
-    } catch (err) { toast(err.message, 'bad'); b.classList.remove('loading'); b.disabled = false; $('#am-wait')?.remove(); }
-  };
-}
-$('#ai-manual-new').onclick = () => openAiManual();
-$('#ai-manual-new2').onclick = () => openAiManual();
-
 $('#rec-refresh').onclick = loadRecordings;
 $('#rec-select').onchange = (e) => { state.recId = e.target.value; loadDetail(); };
 
@@ -606,8 +534,7 @@ function setRecMode(mode) {
   $('#xl-info').hidden = !xl;
   $('#win-panel').hidden = !win;
   $('#win-info').hidden = !win;
-  $('#rec-start-hint').textContent = xl ? '원본 파일의 복사본이 Excel로 열립니다'
-    : win ? '고른 창이 앞으로 나옵니다. 그 창에서 작업하세요' : '녹화용 Chromium 창이 따로 열립니다';
+  $('#rec-start-hint').textContent = xl ? '끝나면 Excel을 닫으세요' : win ? '' : '끝나면 녹화 창을 닫으세요';
   if (xl) loadExcelFiles().then(() => { fillFileSelect($('#xl-file')); checkXlWarn(); });
   else if (win) loadWindows();
   else loadFavorites();
@@ -627,7 +554,15 @@ async function loadWindows() {
         `<option value="${w.hwnd}" ${String(w.hwnd) === prev ? 'selected' : ''}>${esc(w.title)}${w.exe ? ` · ${esc(w.exe)}` : ''}${w.minimized ? ' (최소화됨)' : ''}</option>`).join('')
       : '<option value="">열려 있는 프로그램 창이 없습니다 — 프로그램을 켠 뒤 ⟳ 새로 고침</option>';
   } catch (e) { sel.innerHTML = `<option value="">창 목록을 읽지 못했습니다: ${esc(e.message)}</option>`; }
+  checkWinBrowser();
 }
+// 브라우저 창을 고르면 웹 녹화를 권함 (창 녹화는 위치로 누르는 단계가 많아 실행이 잘 빗나감)
+const BROWSER_EXE = /(msedge|chrome|whale|firefox|iexplore|opera|brave)\.exe/i;
+function checkWinBrowser() {
+  const o = $('#win-select').selectedOptions[0];
+  $('#win-browser').hidden = !(o && o.value && BROWSER_EXE.test(o.textContent));
+}
+$('#win-select').onchange = checkWinBrowser;
 $('#win-refresh').onclick = loadWindows;
 $$('#rec-mode button').forEach((b) => (b.onclick = () => setRecMode(b.dataset.mode)));
 
@@ -745,11 +680,12 @@ $('#xl-upload').onchange = async (e) => {
 $('#rec-start').onclick = async () => {
   const name = $('#rec-name').value.trim();
   if (!name) { toast('녹화 이름을 입력하세요', 'bad'); $('#rec-name').focus(); return; }
-  let body = { kind: 'record', name, url: $('#rec-url').value };
+  const mask = $('#rec-mask')?.checked !== false;   // 🔒 사진 속 개인정보 자동 가리기
+  let body = { kind: 'record', name, url: $('#rec-url').value, mask };
   let onStart = null;
   if (isWindowRec()) {
     if (!$('#win-select').value) { toast('녹화할 창을 고르세요', 'bad'); return; }
-    body = { kind: 'record', name, source: 'window', hwnd: $('#win-select').value, keep_values: $('#win-values').checked };
+    body = { kind: 'record', name, source: 'window', hwnd: $('#win-select').value, keep_values: $('#win-values').checked, mask };
     toast('고른 창에서 작업을 시연하세요. 끝나면 여기서 [■ 녹화 끝내기]', 'info');
     onStart = (jid) => {
       const pause = $('#win-pause');
@@ -805,10 +741,9 @@ async function loadDetail() {
   const aiMan = d.kind === 'ai_manual';
   ['#btn-interpret', '#btn-macro', '#btn-questions', '#btn-manual'].forEach((s) => ($(s).hidden = aiMan));
   $('#edit-card').hidden = aiMan;
-  if (d.kind === 'window') {   // 창 녹화는 매뉴얼 전용 (매크로·말로 고치기 없음)
-    $('#btn-macro').hidden = true;
+  if (d.kind === 'window') {   // 창 녹화: AI 말로 고치기는 없음 (매크로는 ✏️ 매크로 고치기로)
     $('#edit-card').hidden = true;
-    if (d.steps) $('#ana-hint').textContent = '🖥 창 녹화는 매뉴얼 전용입니다 (자동 실행 매크로 없음). 판단 기준 질문에 답한 뒤 매뉴얼을 만드세요.';
+    if (d.steps) $('#ana-hint').textContent = '🖥 창 녹화 매크로는 그 프로그램 창을 켜 둔 상태에서 실제 화면으로 실행합니다 (실행 중 마우스·키보드를 건드리지 마세요).';
   }
   if (aiMan) {
     $('#ana-hint').textContent = '녹화 없이 AI가 작성한 매뉴얼입니다. 해석할 녹화가 없으니 ③ 매뉴얼 탭에서 보고 고치세요.';
@@ -886,7 +821,112 @@ function renderVars(m) {
     `<tr><td>${f.step}</td><td>${esc(f.value)}</td><td>${esc(f.reason)}</td></tr>`).join('')
     || '<tr><td colspan="3" class="empty">고정값 없음</td></tr>';
   animateRows($('#vars-table tbody'));
+  $('#vars-undo').hidden = !m.edited_at;
+  closeVarsEditor(); $('#vars-ai-box').hidden = true;
 }
+
+// ---------------- 🔧 변수 고치기 (해석 탭): ✏️ 직접 고치기 · 💬 AI에게 말해서 고치기 (AI 변경안은 확인 후 적용)
+const varsMid = () => state.detail?.macro_data?.id || state.recId;
+function closeVarsEditor() { $('#vars-editor').hidden = true; $('#vars-editor').innerHTML = ''; $('#vars-view').hidden = false; $('#vars-edit').disabled = false; }
+async function afterVarsSaved(r) {
+  toast(`변수를 고쳤습니다 (변수 ${r.variables}개 · 고정 ${r.fixed}개)${r.manual_synced ? ' · 매뉴얼 처리 순서도 맞춤' : ''}`, 'ok');
+  await loadDetail();
+  if (state.macro?.id === varsMid()) loadMacro();
+}
+async function saveVarsPlan(plan, note) {
+  const r = await api(`/api/macros/${encodeURIComponent(varsMid())}/vars`, { method: 'PUT', body: { plan, note } });
+  await afterVarsSaved(r);
+}
+async function openVarsEditor(proposed) {
+  let d;
+  try { d = await api(`/api/macros/${encodeURIComponent(varsMid())}/vars`); } catch (e) { toast(e.message, 'bad'); return; }
+  if (!d.candidates.length) { toast('이 매크로에는 변수로 정할 수 있는 입력 단계가 없습니다', 'bad'); return; }
+  const plan = proposed || d.plan;
+  const byStep = {};
+  plan.variables.forEach((v) => v.steps.forEach((n) => (byStep[n] = v)));
+  const reason = Object.fromEntries((plan.fixed || []).map((f) => [f.step, f.reason || '']));
+  const rows = d.candidates.map((c) => {
+    const v = byStep[c.step];
+    const lock = c.password || c.file;
+    return `<tr data-step="${c.step}" class="${v ? '' : 've-fixed'}">
+      <td>${c.step}</td><td>${tag(c.action)}</td><td>${esc(c.target)}</td>
+      <td class="ve-val">${c.password ? '<span class="me-ro">(비밀번호)</span>' : esc(c.value)}</td>
+      <td><select data-f="mode" ${lock ? 'disabled' : ''} aria-label="변수 또는 고정">
+        <option value="var" ${v ? 'selected' : ''}>변수</option><option value="fixed" ${v ? '' : 'selected'}>고정</option></select>
+        ${lock ? `<small class="hint">${c.password ? '비밀번호는 늘 변수' : '입력 파일은 늘 변수'}</small>` : ''}</td>
+      <td><input data-f="name" value="${esc(v ? v.name : (c.var || c.target).replace(/\s+/g, ''))}" aria-label="변수 이름"></td>
+      <td>${lock ? `<span class="me-ro">${c.password ? '직접 입력' : '파일 고르기'}</span>`
+        : `<input data-f="rule" list="ve-rules" value="${esc(v ? v.default_rule : 'recorded')}" aria-label="기본값 규칙">`}</td>
+      <td><input data-f="desc" value="${esc(v ? v.description : '')}" placeholder="${esc(c.target)} 값" aria-label="설명"></td>
+      <td hidden><input data-f="reason" value="${esc(reason[c.step] || c.reason || '')}"></td></tr>`;
+  }).join('');
+  $('#vars-view').hidden = true; $('#vars-edit').disabled = true; $('#vars-ai-box').hidden = true;
+  const box = $('#vars-editor');
+  box.hidden = false;
+  box.innerHTML = `
+    <p class="hint">${proposed ? '🤖 AI 변경안을 채워 두었습니다. ' : ''}이름이 같은 변수는 하나로 묶입니다.</p>
+    <div class="table-wrap"><table class="me-table ve-table"><thead><tr><th>#</th><th>동작</th><th>대상</th><th>녹화값</th><th>구분</th><th>변수 이름</th><th>기본값 규칙</th><th>설명</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    <datalist id="ve-rules">${d.rule_options.map((r) => `<option value="${esc(r)}">`).join('')}</datalist>
+    <label class="me-note">무엇을 고쳤나요? <small>(선택)</small><input id="ve-note" maxlength="200" placeholder="예: 업체명은 고정, 기간은 지난달로"></label>
+    <div class="actions"><button type="button" class="ghost" id="ve-cancel">취소</button><button type="button" class="primary" id="ve-save">저장</button></div>`;
+  const sync = (tr) => {
+    const fixed = $('[data-f="mode"]', tr).value === 'fixed';
+    tr.classList.toggle('ve-fixed', fixed);
+    $$('[data-f="name"],[data-f="rule"],[data-f="desc"]', tr).forEach((i) => (i.disabled = fixed));
+  };
+  $$('#vars-editor tr[data-step]').forEach((tr) => { sync(tr); $('[data-f="mode"]', tr).onchange = () => sync(tr); });
+  $('#ve-cancel').onclick = closeVarsEditor;
+  $('#ve-save').onclick = async () => {
+    const vars = [], fixed = [], byName = {};
+    for (const tr of $$('#vars-editor tr[data-step]')) {
+      const n = +tr.dataset.step, f = (k) => $(`[data-f="${k}"]`, tr);
+      if (f('mode').value === 'fixed') { fixed.push({ step: n, reason: f('reason').value }); continue; }
+      const name = f('name').value.replace(/[\s{}="']+/g, '');
+      if (!name) { toast(`${n}단계의 변수 이름을 적어 주세요`, 'bad'); f('name').focus(); return; }
+      let v = byName[name];
+      if (!v) { v = byName[name] = { name, description: '', default_rule: '', steps: [] }; vars.push(v); }
+      v.steps.push(n);
+      v.description ||= f('desc').value.trim();
+      v.default_rule ||= (f('rule')?.value || '').trim();
+    }
+    try { await saveVarsPlan({ variables: vars, fixed }, $('#ve-note').value); } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+$('#vars-edit').onclick = () => openVarsEditor();
+$('#vars-ai').onclick = () => {
+  if (!useAI()) { toast('왼쪽 아래 "AI 사용"을 켜야 AI에게 말해서 고칠 수 있습니다. AI 없이 고치려면 ✏️ 직접 고치기를 쓰세요.', 'bad'); return; }
+  closeVarsEditor();
+  const box = $('#vars-ai-box');
+  box.hidden = !box.hidden; $('#vars-ai-result').innerHTML = '';
+  if (!box.hidden) $('#vars-ai-req').focus();
+};
+$('#vars-ai-cancel').onclick = () => ($('#vars-ai-box').hidden = true);
+$('#vars-ai-go').onclick = async () => {
+  const req = $('#vars-ai-req').value.trim();
+  if (!req) { toast('무엇을 고칠지 적어 주세요', 'bad'); return; }
+  const btn = $('#vars-ai-go'), out = $('#vars-ai-result');
+  btn.disabled = true; out.innerHTML = '<p class="hint">🤖 AI가 변경안을 만드는 중… (10~30초)</p>';
+  try {
+    const r = await api(`/api/macros/${encodeURIComponent(varsMid())}/vars/ai`, { body: { request: req } });
+    state.varsProposal = r.plan;
+    out.innerHTML = `<div class="vars-prop">
+      ${r.summary ? `<p><b>AI:</b> ${esc(r.summary)}</p>` : ''}
+      ${r.changes.length ? `<ul>${r.changes.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : '<p class="hint">바뀌는 것이 없습니다. 요청을 조금 더 구체적으로 적어 보세요 (예: 단계 번호·값).</p>'}
+      ${r.notes.length ? `<p class="hint">⚠ ${r.notes.map(esc).join(' · ')}</p>` : ''}
+      <div class="actions"><button type="button" class="ghost" id="vp-edit">✏️ 표에서 더 고치기</button>
+        <button type="button" class="primary" id="vp-apply" ${r.changes.length ? '' : 'disabled'}>이대로 적용</button></div></div>`;
+    $('#vp-edit').onclick = () => openVarsEditor(state.varsProposal);
+    $('#vp-apply').onclick = async () => {
+      try { await saveVarsPlan(state.varsProposal, `AI에게 말해서 고침: ${req}`); } catch (e) { toast(e.message, 'bad'); }
+    };
+  } catch (e) { out.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+  finally { btn.disabled = false; }
+};
+$('#vars-undo').onclick = async () => {
+  try { await api(`/api/macros/${encodeURIComponent(varsMid())}/undo`, { body: {} }); toast('이전 매크로로 되돌렸습니다', 'ok'); await loadDetail(); }
+  catch (e) { toast(e.message, 'bad'); }
+};
 
 // 기본값 규칙 예시 (화면 표시용, 실제 계산은 실행 시 서버에서)
 function ruleExample(v) {
@@ -923,17 +963,73 @@ function renderQuestions(qs) {
 
 // ---------------- 매뉴얼 보기 + 부분 수정
 async function loadManual() {
+  if (!state.recId) return;   // 녹화가 하나도 없을 때
   renderManual(await api(`/api/manuals/${encodeURIComponent(state.recId)}`));
+  loadCriteria();
+  loadBrief();
 }
+
+// ---------------- 📋 판단 기준 → 매크로·매뉴얼 자동 반영 (AI 없이)
+async function loadCriteria() {
+  const box = $('#crit-area');
+  if (!state.recId || state.detail?.kind === 'ai_manual') { box.hidden = true; return; }
+  try { state.crit = await api(`/api/manuals/${encodeURIComponent(state.recId)}/criteria-items`); } catch (e) { box.hidden = true; return; }
+  box.hidden = !state.crit.has_manual && !state.crit.has_macro;
+  $('#crit-msg').textContent = state.crit.has_macro ? '' : '매크로가 없어 설명만 적을 수 있습니다 (② 해석에서 매크로를 만들면 단계에 연결 가능)';
+  renderCriteria();
+}
+function readCriteria() {
+  $$('#crit-list .crit-row').forEach((row) => {
+    const it = state.crit.items[+row.dataset.i];
+    $$('[data-ck]', row).forEach((el) => (it[el.dataset.ck] = el.value));
+  });
+}
+function renderCriteria() {
+  const c = state.crit;
+  const stepOpts = (cur) => `<option value="">연결 안 함 (설명만)</option>` + c.steps.map((s) =>
+    `<option value="${esc(s.uid)}" ${s.uid === cur ? 'selected' : ''}>${s.step}. ${esc(s.description).slice(0, 40)}</option>`).join('');
+  const actOpts = (it) => {
+    const st = c.steps.find((s) => s.uid === it.uid);
+    const ok = st ? st.allowed : ['note'];
+    return ok.map((a) => `<option value="${a}" ${a === it.action ? 'selected' : ''}>${esc(c.actions[a])}</option>`).join('');
+  };
+  $('#crit-list').innerHTML = c.items.length ? c.items.map((it, i) => {
+    const st = c.steps.find((s) => s.uid === it.uid);
+    const needVal = it.action === 'value' || it.action === 'wait';
+    return `<div class="crit-row" data-i="${i}">
+      <textarea data-ck="text" rows="2" placeholder="판단 기준 (예: 담당자는 품질팀 박예시로 넣는다 / 부적합이 없으면 보고하지 않는다)">${esc(it.text)}</textarea>
+      <div class="crit-link">
+        <label>매크로 단계<select data-ck="uid" ${c.has_macro ? '' : 'disabled'}>${stepOpts(it.uid)}</select></label>
+        <label>반영<select data-ck="action" ${st ? '' : 'disabled'}>${actOpts(it)}</select></label>
+        <label ${needVal ? '' : 'hidden'}>${it.action === 'wait' ? '초' : '값'}<input data-ck="value" value="${esc(it.value)}"
+          placeholder="${it.action === 'wait' ? '예: 2' : st?.secret ? '(비밀번호는 넣지 마세요)' : `지금: ${esc(st?.var ? `변수 ${st.var}` : st?.value || '')}`}"></label>
+        <button type="button" class="me-b danger" data-cdel title="지우기">🗑</button>
+      </div></div>`;
+  }).join('') : '<p class="hint">아직 판단 기준이 없습니다. ＋ 판단 기준 추가를 누르세요.</p>';
+  $$('#crit-list .crit-row').forEach((row) => {
+    const i = +row.dataset.i;
+    $('[data-ck="uid"]', row).onchange = () => { readCriteria(); const it = c.items[i]; it.action = it.uid ? (it.action === 'note' ? 'note' : it.action) : 'note'; renderCriteria(); };
+    $('[data-ck="action"]', row).onchange = () => { readCriteria(); renderCriteria(); };
+    $('[data-cdel]', row).onclick = () => { readCriteria(); c.items.splice(i, 1); renderCriteria(); };
+  });
+}
+$('#crit-add').onclick = () => { readCriteria(); state.crit.items.push({ text: '', uid: '', action: 'note', value: '' }); renderCriteria(); $$('#crit-list textarea').pop()?.focus(); };
+$('#crit-save').onclick = async () => {
+  readCriteria();
+  try {
+    const r = await api(`/api/manuals/${encodeURIComponent(state.recId)}/criteria-items`, { method: 'PUT', body: { items: state.crit.items } });
+    toast(`판단 기준 ${r.items}개 저장${r.macro_changes.length ? ` · 매크로 반영: ${r.macro_changes.join(', ')}` : ''}${r.manual_synced ? ' · 매뉴얼 반영' : ''}`, 'ok');
+    renderManual(r.manual); loadCriteria();
+  } catch (e) { toast(e.message, 'bad'); }
+};
 
 function renderManual(m) {
   state.manual = m;
   $('#manual-area').hidden = !m.exists;
   $('#manual-pdf').hidden = !m.exists;
-  $('#manual-export').hidden = !m.exists;
   if (!m.exists) return;
   $('#manual-pdf').href = `/api/manuals/${encodeURIComponent(state.recId)}/pdf`;
-  $('#manual-export').href = `/api/manuals/${encodeURIComponent(state.recId)}/export`;
+  $('#manual-pdf').onclick = (e) => { e.preventDefault(); openPrivacy(state.recId); };   // 🔒 반출 전 가리기 확인
   $('#manual-edited').hidden = !m.edited;
   $('#manual-undo').hidden = !m.history;
   $('#manual-undo').title = `보관된 이전 버전 ${m.history}개`;
@@ -1202,6 +1298,7 @@ function chatItemHtml(c, i) {
     </div>`;
 }
 async function loadChat() {
+  if (!state.recId) { state.chat = []; renderChat(); return; }
   try { state.chat = await api(`/api/manuals/${encodeURIComponent(state.recId)}/chat`); } catch (e) { state.chat = []; }
   renderChat();
 }
@@ -1282,6 +1379,7 @@ function renderProposal(p) {
   box.innerHTML = `
     <div class="banner ${p.applicable ? 'ok' : 'bad'}">${p.applicable ? '✅ 변경안이 준비됐습니다' : '⛔ 이대로는 적용할 수 없습니다'}
       <small>${esc(p.summary)}</small></div>
+    ${p.refresh ? `<p class="hint">🔄 사이트를 다시 돌며 지금 화면 ${p.screens_read || 0}개를 읽었습니다${(p.live_shots || []).length ? ` · 단계 사진 ${p.live_shots.length}장 새로 찍음` : ''}</p>` : ''}
     ${p.problems.length ? `<ul class="review-list">${p.problems.map((x) => `<li>${tag('문제', 'bad')} ${esc(x)}</li>`).join('')}</ul>` : ''}
     ${p.warnings.length ? `<ul class="review-list">${p.warnings.map((x) => `<li>${tag('확인', 'warn')} ${esc(x)}</li>`).join('')}</ul>` : ''}
     ${mc || wc ? `<h3>매크로 변경</h3><div class="table-wrap"><table class="diff"><thead><tr><th>단계</th><th>항목</th><th>지금</th><th>바뀐 뒤</th></tr></thead>
@@ -1325,9 +1423,78 @@ $('#btn-questions').onclick = async () => {
 $('#btn-manual').onclick = async () => {
   if (state.manual?.edited && !confirm('직접 고친 매뉴얼이 있습니다.\n다시 생성하면 새 내용으로 바뀝니다. (지금 내용은 "↶ 이전 버전"으로 되돌릴 수 있게 보관됩니다)\n계속할까요?')) return;
   if ($$('#qa-form textarea').length) await saveAnswers(true).catch(() => {});   // 적어 둔 답변은 먼저 저장
+  // 이번 매뉴얼에만 AI에게 줄 요청 (다시 만들 때도 그대로 쓰임)
+  try { await api(`/api/recordings/${encodeURIComponent(state.recId)}/brief`, { method: 'PUT', body: { text: $('#man-brief').value } }); } catch (e) {}
   const job = await runJob({ kind: 'manual', rid: state.recId, use_ai: useAI() }, 'man', [$('#btn-manual'), $('#btn-questions')], '매뉴얼 생성');
   if (job.status === 'done') { await loadManual(); $('#manual-area').scrollIntoView({ behavior: 'smooth' }); }
 };
+
+// ---------------- 📚 매뉴얼 배경지식: 매뉴얼을 만들기 전에 AI에게 미리 알려 줄 내용 (용어·문체·예시·내 섹션)
+async function loadBrief() {
+  const box = $('#man-brief-box');
+  if (!state.recId) { box.hidden = true; return; }
+  box.hidden = false;
+  try { $('#man-brief').value = (await api(`/api/recordings/${encodeURIComponent(state.recId)}/brief`)).text || ''; } catch (e) { $('#man-brief').value = ''; }
+  $('#man-brief-box').open = !!$('#man-brief').value;
+  try {
+    const g = state.guide = await api('/api/manual-guide');
+    const on = g.enabled && (g.background || g.rules || g.example || g.reader || g.tone || g.detail || g.sections.length || g.files.length);
+    $('#guide-state').textContent = on ? '📚 배경지식 사용 중' : '배경지식 없음';
+    $('#guide-state').className = `chip ${on ? 'ok' : ''}`;
+  } catch (e) {}
+}
+async function openGuide() {
+  let g;
+  try { g = state.guide = await api('/api/manual-guide'); } catch (e) { toast(e.message, 'bad'); return; }
+  const opt = (k) => `<option value="">(정하지 않음)</option>` + g.options[k].map((o) => `<option ${o === g[k] ? 'selected' : ''}>${esc(o)}</option>`).join('');
+  const secRow = (s = {}) => `<div class="gd-sec"><input data-s="name" maxlength="30" value="${esc(s.name || '')}" placeholder="섹션 이름 (예: 관련 규정)">
+    <input data-s="hint" maxlength="200" value="${esc(s.hint || '')}" placeholder="무엇을 적을지 (예: 업무에 해당하는 사내 규정 조항)"><button type="button" class="me-b danger" data-sdel>🗑</button></div>`;
+  openStaffModal('📚 매뉴얼 배경지식 — AI에게 미리 알려 주기', `
+    <label class="check"><input type="checkbox" id="gd-on" ${g.enabled ? 'checked' : ''}> 배경지식 사용</label>
+    <label>회사·업무 배경
+      <textarea id="gd-bg" rows="4" maxlength="4000" placeholder="예: 우리 팀은 위탁업체 점검을 담당한다. '점검현황'은 그룹웨어 > 업무 > 위탁관리 메뉴. 금액은 천 원 단위로 쓴다.">${esc(g.background)}</textarea></label>
+    <div class="form-grid gd-style">
+      <label>읽는 사람<select id="gd-reader">${opt('reader')}</select></label>
+      <label>문체<select id="gd-tone">${opt('tone')}</select></label>
+      <label>자세한 정도<select id="gd-detail">${opt('detail')}</select></label>
+    </div>
+    <label>작성 규칙
+      <textarea id="gd-rules" rows="2" maxlength="1500" placeholder="예: 단계 설명은 '메뉴 > 버튼' 형식으로. 개인정보가 나오는 단계에는 '화면 공유 금지'를 붙인다.">${esc(g.rules)}</textarea></label>
+    <label>원하는 매뉴얼 예시
+      <textarea id="gd-ex" rows="4" maxlength="5000" placeholder="잘 쓴 기존 매뉴얼을 붙여 넣으세요">${esc(g.example)}</textarea></label>
+    <div class="vlabel">내 섹션</div>
+    <div id="gd-secs">${g.sections.map(secRow).join('')}</div>
+    <button type="button" class="ghost sm" id="gd-sec-add">＋ 섹션 추가</button>
+    <div class="vlabel">참고 파일</div>
+    <div id="gd-files">${g.files.map((f) => `<span class="chip">${esc(f)} <a href="#" data-fdel="${esc(f)}" title="빼기">✕</a></span>`).join('') || '<span class="hint">없음</span>'}</div>
+    <input type="file" id="gd-file" multiple accept=".txt,.md,.csv,.xlsx,.xlsm,.docx,.pdf">
+    <details class="tk-draft"><summary>AI에게 실제로 전달되는 글 보기</summary><pre class="log" id="gd-preview">불러오는 중…</pre></details>
+    <p class="hint">⚠ 외부 AI에 연결되어 있으면 이 내용도 전송됩니다.</p>
+    <div class="actions"><button class="ghost" id="gd-cancel">닫기</button><span class="spacer"></span><button class="primary" id="gd-save">저장</button></div>`);
+  const bindSec = () => $$('#gd-secs [data-sdel]').forEach((b) => (b.onclick = () => b.closest('.gd-sec').remove()));
+  bindSec();
+  $('#gd-sec-add').onclick = () => { if ($$('#gd-secs .gd-sec').length >= 8) return toast('섹션은 8개까지입니다', 'bad'); $('#gd-secs').insertAdjacentHTML('beforeend', secRow()); bindSec(); };
+  const collect = () => ({ enabled: $('#gd-on').checked, background: $('#gd-bg').value, reader: $('#gd-reader').value, tone: $('#gd-tone').value,
+    detail: $('#gd-detail').value, rules: $('#gd-rules').value, example: $('#gd-ex').value,
+    sections: $$('#gd-secs .gd-sec').map((r) => ({ name: $('[data-s="name"]', r).value, hint: $('[data-s="hint"]', r).value })).filter((s) => s.name.trim()) });
+  const preview = async () => { try { $('#gd-preview').textContent = (await api(`/api/manual-guide/preview?rid=${encodeURIComponent(state.recId || '')}`)).text; } catch (e) {} };
+  preview();
+  const save = async (quiet) => { await api('/api/manual-guide', { method: 'PUT', body: collect() }); if (!quiet) toast('배경지식을 저장했습니다. 다음 매뉴얼 생성부터 쓰입니다', 'ok'); loadBrief(); };
+  $('#gd-file').onchange = async (e) => {
+    await save(true).catch(() => {});
+    const fd = new FormData();
+    [...e.target.files].slice(0, 10).forEach((f) => fd.append('files', f, f.name));
+    try { const r = await fetch('/api/manual-guide/files', { method: 'POST', body: fd }); if (!r.ok) throw new Error('파일을 올리지 못했습니다'); openGuide(); }
+    catch (err) { toast(err.message, 'bad'); }
+  };
+  $$('#gd-files [data-fdel]').forEach((a) => (a.onclick = async (e) => {
+    e.preventDefault(); await save(true).catch(() => {});
+    await api(`/api/manual-guide/files/${encodeURIComponent(a.dataset.fdel)}`, { method: 'DELETE' }); openGuide();
+  }));
+  $('#gd-cancel').onclick = closeStaffModal;
+  $('#gd-save').onclick = async () => { try { await save(); preview(); closeStaffModal(); } catch (e) { toast(e.message, 'bad'); } };
+}
+$('#guide-open').onclick = openGuide;
 
 // ================================================================ ④ 매크로 실행
 
@@ -1338,7 +1505,7 @@ async function loadMacros() {
   const sel = $('#macro-select');
   const prev = sel.value;
   sel.innerHTML = visible.map((m) =>
-    `<option value="${esc(m.id)}">${m.kind === 'excel' ? '📊 ' : '🌐 '}${esc(m.name || m.id)} · 단계 ${m.steps} · 변수 ${m.variables}</option>`).join('');
+    `<option value="${esc(m.id)}">${KIND_ICON[m.kind] || '🌐'} ${esc(m.name || m.id)} · 단계 ${m.steps} · 변수 ${m.variables}</option>`).join('');
   if (visible.find((m) => m.id === prev)) sel.value = prev;
   $('#macro-empty').hidden = visible.length > 0;
   $('#macro-area').hidden = !visible.length;
@@ -1367,6 +1534,9 @@ async function loadMacro() {
   }));
   $$('#var-form [data-var]').forEach((i) => (i.oninput = i.onchange = renderMacroSteps));
   const changes = m.steps.some((s) => s.changes_data);
+  const win = m.kind === 'window';   // 창 녹화 매크로: 실제 화면에서만 실행 (숨김 실행 없음)
+  $('#opt-headless').closest('label').hidden = win;
+  if (win) $('#opt-headless').checked = false;
   $('#opt-allow').disabled = !changes;
   $('#change-warn').hidden = !changes || $('#opt-allow').checked;
   $('#run-result').hidden = true;
@@ -1417,30 +1587,241 @@ function renderMacroSteps(animate) {
   const fill = (s) => (s || '').replace(/\{\{(.+?)\}\}/g, (_, n) => (secret.has(n) ? '***' : values[n] ?? ''));
   const tbody = $('#macro-steps tbody');
   tbody.innerHTML = state.macro.steps.map((s) => `
-    <tr><td>${s.step}</td><td>${tag(s.action, 'blue')}</td><td>${esc(s.description)}</td>
-    <td><b>${['입력', '선택'].includes(s.action) || s.excel ? esc(fill(s.value)) : ''}</b></td>
-    <td>${s.changes_data ? tag('데이터 변경', 'warn') : ''}</td></tr>`).join('');
+    <tr class="${s.skip ? 'not-run' : ''}"><td>${s.step}</td><td>${tag(s.action, 'blue')}</td><td>${esc(s.description)}</td>
+    <td><b>${['입력', '선택', '이동', '대기'].includes(s.action) || s.excel ? esc(fill(s.value)) : ''}</b></td>
+    <td>${s.changes_data ? tag('데이터 변경', 'warn') : ''}${s.skip ? tag('건너뜀', '') : ''}${s.wait_after ? tag(`뒤에 ${s.wait_after}초`, '') : ''}${s.added ? tag('직접 추가', 'blue') : ''}</td></tr>`).join('');
+  $('#macro-undo').hidden = !state.macro.history;
+  $('#macro-undo').title = `고치기 전 매크로 ${state.macro.history || 0}개 보관됨`;
+  $('#macro-edited').textContent = state.macro.edited_at ? `✏️ ${state.macro.edited_at.replace('T', ' ').slice(0, 16)} 직접 고침${state.macro.edit_note ? ` — ${state.macro.edit_note}` : ''}` : '';
   if (animate === true) animateRows(tbody);
 }
 
-$('#macro-select').onchange = loadMacro;
+$('#macro-select').onchange = () => { closeMacroEditor(); loadMacro(); };
+
+// ---------------- ✏️ 매크로 고치기 (AI 없이 직접)
+const ME_VALUE_ACTIONS = ['입력', '선택', '이동', '대기'];
+const isLocked = (s) => ['open', 'save'].includes(s.excel?.op);   // 엑셀 파일 열기·저장은 고정
+function closeMacroEditor() {
+  $('#macro-editor').hidden = true; $('#macro-steps-wrap').hidden = false; $('#macro-edit').disabled = false;
+}
+function openMacroEditor() {
+  const m = state.macro;
+  const win = m.kind === 'window';
+  state.medit = {
+    excel: m.kind === 'excel', win,
+    steps: m.steps.map((s) => ({ orig: s.step, action: s.action, target: s.target, description: s.description, value: s.value ?? '',
+      skip: !!s.skip, wait_after: s.wait_after || 0, changes_data: !!s.changes_data,
+      locator: win ? { text: s.window?.element?.name || '', id: s.window?.element?.automation_id || '' } : { ...(s.locator || {}) },
+      locked: isLocked(s) || (win && s.action === '창 열기'), added: !!s.added })),
+    vars: m.variables.map((v) => ({ orig_name: v.name, name: v.name, description: v.description || '', default_rule: v.default_rule,
+      recorded_value: v.recorded_value, type: v.type || '', secret: v.secret })),
+  };
+  $('#macro-steps-wrap').hidden = true; $('#macro-editor').hidden = false; $('#macro-edit').disabled = true;
+  renderMacroEditor();
+}
+function readMacroEditor() {   // 화면에 적은 값을 state.medit로
+  const ed = state.medit;
+  $$('#macro-editor tr[data-i]').forEach((tr) => {
+    const s = ed.steps[+tr.dataset.i];
+    $$('[data-k]', tr).forEach((el) => { s[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value; });
+    const adv = $(`#macro-editor tr[data-adv="${tr.dataset.i}"]`);
+    if (adv) {
+      $$('[data-loc]', adv).forEach((el) => (s.locator[el.dataset.loc] = el.value));
+      const cd = $('[data-k="changes_data"]', adv);
+      if (cd) s.changes_data = cd.checked;
+    }
+  });
+  $$('#macro-editor tr[data-v]').forEach((tr) => {
+    const v = ed.vars[+tr.dataset.v];
+    $$('[data-vk]', tr).forEach((el) => (v[el.dataset.vk] = el.value));
+  });
+}
+function renderMacroEditor() {
+  const ed = state.medit;
+  const rows = ed.steps.map((s, i) => {
+    const valueEditable = !ed.excel && ME_VALUE_ACTIONS.includes(s.action);
+    const hasVar = /\{\{.+?\}\}/.test(s.value);
+    return `<tr data-i="${i}" class="${s.skip ? 'me-skip' : ''}">
+      <td class="me-move">${s.locked ? '' : `<button type="button" class="me-b" data-up ${i === 0 ? 'disabled' : ''} title="위로">↑</button><button type="button" class="me-b" data-down ${i === ed.steps.length - 1 ? 'disabled' : ''} title="아래로">↓</button>`}</td>
+      <td>${i + 1}</td><td>${tag(s.action, s.added || s.orig == null ? 'blue' : '')}</td>
+      <td><input data-k="description" value="${esc(s.description || '')}" aria-label="설명"></td>
+      <td>${valueEditable ? `<input data-k="value" value="${esc(s.value)}" aria-label="값" ${s.locator?.input_type === 'password' ? 'placeholder="(비밀번호)"' : ''}>${hasVar ? '<small class="me-var">변수 — 실행 때 위 변수 값으로 바뀜</small>' : ''}`
+        : `<span class="me-ro">${esc(s.value || '')}</span>`}</td>
+      <td class="c"><input type="checkbox" data-k="skip" ${s.skip ? 'checked' : ''} ${s.locked ? 'disabled' : ''} aria-label="건너뛰기"></td>
+      <td>${ed.excel ? '' : `<input type="number" min="0" max="60" step="0.5" data-k="wait_after" value="${s.wait_after || ''}" placeholder="0" aria-label="뒤에 기다리기(초)">`}</td>
+      <td class="me-act">${!ed.excel && s.orig != null ? `<button type="button" class="me-b" data-adv-btn title="이 단계의 대상을 찾는 방법">찾는 방법</button>` : ''}
+        ${s.locked ? '<small class="hint">고정</small>' : '<button type="button" class="me-b danger" data-del title="이 단계 지우기">🗑</button>'}</td></tr>
+      ${!ed.excel && s.orig != null ? `<tr class="me-adv" data-adv="${i}" hidden><td></td><td colspan="7">
+        <div class="me-adv-grid">
+          <label>${ed.win ? '대상 이름 <small>버튼·메뉴·칸의 이름 (화면에 보이는 글자)</small>' : '보이는 글자 <small>버튼·메뉴에 적힌 글자 (가장 쉬움)</small>'}<input data-loc="text" value="${esc(s.locator.text || '')}"></label>
+          <label>${ed.win ? '자동화 id <small>(고급) 프로그램이 붙인 번호</small>' : 'id <small>화면 요소 번호</small>'}<input data-loc="id" value="${esc(s.locator.id || '')}"></label>
+          ${ed.win ? '' : `<label class="wide">선택자 <small>(고급) CSS 경로</small><input data-loc="selector" value="${esc(s.locator.selector || '')}"></label>`}
+          ${s.locator.frame ? `<p class="hint">이 단계는 프레임 <b>${esc(s.locator.frame)}</b> 안에 있습니다 (실행할 때 그 안에서 먼저 찾음)</p>` : ''}
+          <label class="opt-inline"><input type="checkbox" data-k="changes_data" ${s.changes_data ? 'checked' : ''}> 데이터를 바꾸는 단계 (실행 전 확인)</label>
+        </div></td></tr>` : ''}`;
+  }).join('');
+  const vars = ed.vars.map((v, i) => `<tr data-v="${i}">
+    <td><input data-vk="name" value="${esc(v.name)}" aria-label="변수 이름"></td>
+    <td><input data-vk="description" value="${esc(v.description)}" aria-label="설명"></td>
+    <td>${v.type === 'file' || v.type === 'login' ? `<span class="me-ro">${v.type === 'file' ? '실행할 때 파일 고르기' : '저장된 로그인 정보'}</span>`
+      : `<input data-vk="default_rule" list="me-rules" value="${esc(v.default_rule)}" aria-label="기본값 규칙">`}</td>
+    <td>${v.type ? '' : `<input data-vk="recorded_value" value="${v.secret ? '' : esc(v.recorded_value)}" ${v.secret ? 'disabled placeholder="(비밀번호)"' : ''} aria-label="녹화값">`}</td></tr>`).join('');
+  $('#macro-editor').innerHTML = `
+    ${ed.excel ? '<p class="hint">엑셀 매크로는 설명·순서·건너뛰기·지우기만 고칠 수 있습니다.</p>' : ''}
+    <div class="table-wrap"><table class="me-table"><thead><tr><th></th><th>#</th><th>동작</th><th>설명</th><th>값</th><th>건너뛰기</th>${ed.excel ? '<th></th>' : '<th>뒤에 기다리기(초)</th>'}<th></th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    ${ed.excel ? '' : `<div class="me-add"><b>＋ 단계 추가</b>
+      <select id="ma-action" aria-label="추가할 동작">${ed.win ? '<option value="대기">대기 — 몇 초 기다리기</option>'
+        : `<option value="클릭">클릭 — 버튼·메뉴 누르기</option><option value="입력">입력 — 칸에 값 넣기</option>
+        <option value="대기">대기 — 몇 초 기다리기</option><option value="이동">이동 — 주소 열기</option>`}</select>
+      <input id="ma-a" aria-label="대상"><input id="ma-b" aria-label="값">
+      <button type="button" class="sm" id="ma-go">맨 끝에 추가</button></div>`}
+    ${ed.vars.length ? `<h3 class="me-h3">변수 (실행할 때마다 바뀌는 값)</h3><div class="table-wrap"><table class="me-table me-vars"><thead><tr><th>이름</th><th>설명</th><th>기본값 규칙</th><th>녹화값</th></tr></thead><tbody>${vars}</tbody></table></div>
+      <datalist id="me-rules">${(state.macro.rule_options || []).map((r) => `<option value="${esc(r)}">`).join('')}</datalist>` : ''}
+    <label class="me-note">무엇을 고쳤나요? <small>(선택)</small><input id="me-note" maxlength="200" placeholder="예: 조회 버튼 찾는 글자 수정, 3단계 뒤 2초 대기"></label>
+    <div class="actions"><button type="button" class="ghost" id="me-cancel">취소</button><button type="button" class="primary" id="me-save">저장</button></div>`;
+  const setAdd = () => {
+    const a = $('#ma-action')?.value;
+    if (!a) return;
+    const ph = { 클릭: ['누를 버튼·메뉴에 보이는 글자 (예: 조회)', ''], 입력: ['입력 칸 이름 (예: 기준일자)', '넣을 값'],
+      대기: ['', '기다릴 초 (예: 2)'], 이동: ['', 'https://…'] }[a];
+    $('#ma-a').placeholder = ph[0]; $('#ma-a').hidden = !ph[0]; $('#ma-b').placeholder = ph[1]; $('#ma-b').hidden = !ph[1];
+  };
+  if ($('#ma-action')) { $('#ma-action').onchange = setAdd; setAdd(); }
+  $('#ma-go') && ($('#ma-go').onclick = () => {
+    readMacroEditor();
+    const a = $('#ma-action').value, x = $('#ma-a').value.trim(), y = $('#ma-b').value.trim();
+    if ((a === '클릭' || a === '입력') && !x) { toast('대상을 입력하세요', 'bad'); return; }
+    if ((a === '대기' || a === '이동') && !y) { toast('값을 입력하세요', 'bad'); return; }
+    state.medit.steps.push({ orig: null, action: a, text: a === '클릭' ? x : '', label: a === '입력' ? x : '', value: a === '클릭' ? '' : y,
+      description: { 클릭: `'${x}'을(를) 클릭한다`, 입력: `'${x}'에 값을 입력한다`, 대기: `${y}초 기다린다`, 이동: '지정한 주소로 이동한다' }[a],
+      skip: false, wait_after: 0, locator: {}, added: true });
+    renderMacroEditor();
+  });
+  $$('#macro-editor tr[data-i]').forEach((tr) => {
+    const i = +tr.dataset.i;
+    const move = (d) => {
+      readMacroEditor();
+      const st = state.medit.steps, j = i + d;
+      if (j < 0 || j >= st.length || st[j].locked) { toast('엑셀 파일 열기·저장 단계 자리로는 옮길 수 없습니다', 'bad'); return; }
+      [st[i], st[j]] = [st[j], st[i]]; renderMacroEditor();
+    };
+    $('[data-up]', tr) && ($('[data-up]', tr).onclick = () => move(-1));
+    $('[data-down]', tr) && ($('[data-down]', tr).onclick = () => move(1));
+    $('[data-del]', tr) && ($('[data-del]', tr).onclick = () => { readMacroEditor(); state.medit.steps.splice(i, 1); renderMacroEditor(); });
+    $('[data-adv-btn]', tr) && ($('[data-adv-btn]', tr).onclick = () => { const a = $(`#macro-editor tr[data-adv="${i}"]`); a.hidden = !a.hidden; });
+  });
+  $('#me-cancel').onclick = closeMacroEditor;
+  $('#me-save').onclick = async () => {
+    readMacroEditor();
+    const ed = state.medit;
+    const steps = ed.steps.map((s) => (s.orig == null
+      ? { orig: null, action: s.action, text: s.text, label: s.label, value: s.value, description: s.description, wait_after: s.wait_after }
+      : { orig: s.orig, description: s.description, value: s.value, skip: s.skip, wait_after: s.wait_after, changes_data: s.changes_data, locator: s.locator }));
+    const variables = ed.vars.map((v) => ({ orig_name: v.orig_name, name: v.name, description: v.description, default_rule: v.default_rule,
+      ...(v.secret || v.type ? {} : { recorded_value: v.recorded_value }) }));
+    try {
+      const r = await api(`/api/macros/${encodeURIComponent(state.macro.id)}`, { method: 'PUT', body: { steps, variables, note: $('#me-note').value } });
+      toast(`매크로를 고쳤습니다 (단계 ${r.steps}개)${r.removed_vars.length ? ` · 더 쓰이지 않는 변수 뺌: ${r.removed_vars.join(', ')}` : ''}${r.manual_synced ? ' · 매뉴얼 처리 순서도 맞춤' : ''}`, 'ok');
+      closeMacroEditor(); loadMacro();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+$('#macro-edit').onclick = openMacroEditor;
+$('#macro-undo').onclick = async () => {
+  try { await api(`/api/macros/${encodeURIComponent(state.macro.id)}/undo`, { body: {} }); toast('이전 매크로로 되돌렸습니다', 'ok'); closeMacroEditor(); loadMacro(); }
+  catch (e) { toast(e.message, 'bad'); }
+};
 $('#opt-allow').onchange = (e) => ($('#change-warn').hidden = e.target.checked || !state.macro.steps.some((s) => s.changes_data));
 
-$('#btn-run').onclick = async () => {
+// ---------------- 실패한 단계에서 멈춰 결정 기다리기 (웹·창 매크로): 다시 시도 · 건너뛰고 계속 · 끝내기
+function renderPaused(job, jid) {
+  const box = $('#run-result');
+  const p = job.paused;
+  const key = p ? `${jid}:${p.step}:${p.cause}` : '';
+  if (key === state.pausedKey) return;
+  state.pausedKey = key;
+  if (!p) { if (box.dataset.paused) { box.innerHTML = '<p class="hint">▶ 이어서 실행하는 중…</p>'; delete box.dataset.paused; } return; }
+  const hidden = $('#opt-headless').checked;
+  box.hidden = false; box.dataset.paused = '1';
+  box.innerHTML = `<div class="stop-card paused">
+    <div class="sc-head">⏸ <b>${p.step}단계</b>에서 멈춰 기다리는 중입니다
+      <small>${hidden ? '창 숨김으로 실행 중이라 화면을 직접 고칠 수는 없습니다. 다시 시도하거나 건너뛸 수 있습니다.'
+        : `${state.macro.kind === 'window' ? '프로그램' : '자동 실행 브라우저'} 창은 그대로 열려 있습니다. 그 화면에서 문제(팝업·로그인·화면 이동 등)를 직접 해결한 뒤 아래에서 고르세요.`}</small></div>
+    <dl><dt>멈춘 작업</dt><dd>${p.step}. ${esc(p.description || p.target || '')}</dd>
+      <dt>원인</dt><dd>${esc(p.cause || '')}</dd>
+      ${p.hint ? `<dt>해결 방법</dt><dd class="sc-hint">💡 ${esc(p.hint)}</dd>` : ''}</dl>
+    <div class="pause-actions">
+      <button class="primary" type="button" data-dec="retry">↻ 같은 단계 다시 시도</button>
+      <button type="button" data-dec="skip" title="이 단계는 사람이 직접 처리했다고 보고 다음 단계로">⏭ 이 단계 건너뛰고 계속</button>
+      <button class="ghost" type="button" data-dec="stop">■ 끝내기</button>
+      <small class="hint">30분 안에 고르지 않으면 끝납니다</small></div>
+    ${p.screenshot ? `<p class="sc-shot-label">멈춘 순간의 화면</p><img class="fail-shot" src="/files/runs/${encodeURIComponent(p.run_dir)}/${encodeURIComponent(p.screenshot)}" alt="멈춘 화면">` : ''}
+  </div>`;
+  $$('[data-dec]', box).forEach((b) => (b.onclick = async () => {
+    try {
+      await api(`/api/jobs/${jid}/decide`, { body: { action: b.dataset.dec } });
+      toast({ retry: '같은 단계를 다시 시도합니다', skip: '이 단계를 건너뛰고 계속합니다', stop: '실행을 끝냅니다' }[b.dataset.dec], 'info');
+      $$('[data-dec]', box).forEach((x) => (x.disabled = true));
+    } catch (e) { toast(e.message, 'bad'); }
+  }));
+  box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+// 화면을 새로 고쳤거나 다시 열었을 때: 돌고 있는(특히 멈춰 결정을 기다리는) 매크로 실행을 다시 이어 받는다
+async function reattachRun() {
+  if (state.runWatching) return;
+  let list = [];
+  try { list = await api('/api/jobs-running'); } catch (e) { return; }
+  const j = list.find((x) => x.paused) || list[0];
+  if (!j) return;
+  if (j.mid && [...$('#macro-select').options].some((o) => o.value === j.mid) && $('#macro-select').value !== j.mid) {
+    $('#macro-select').value = j.mid; await loadMacro();
+  }
+  state.runWatching = true; state.pausedKey = '';
+  toast('진행 중인 매크로 실행을 다시 이어 받았습니다', 'info');
+  try {
+    const job = await runJob(null, 'run', [$('#btn-run')], '매크로 실행', null, renderPaused, j.id);
+    delete $('#run-result').dataset.paused;
+    if (job.result) renderRunResult(job.result);
+  } finally { state.runWatching = false; }
+}
+
+$('#btn-run').onclick = () => runMacro();
+async function runMacro(extra = {}) {
   const values = varValues();
   const missing = Object.entries(values).filter(([, v]) => !v.trim()).map(([k]) => k);
   if (missing.length) { toast(`값을 입력하세요: ${missing.join(', ')}`, 'bad'); return; }
   $('#run-result').hidden = true;
+  state.pausedKey = '';
   const xlMacro = state.macro.kind === 'excel';
-  $('#run-msg').textContent = $('#opt-headless').checked ? ''
-    : xlMacro ? 'Excel 창이 열려 자동으로 작업합니다. 건드리지 말고 지켜보세요.' : '자동 실행용 브라우저 창이 열립니다. 건드리지 말고 지켜보세요.';
+  $('#run-msg').textContent = state.macro.kind === 'window'
+    ? `'${state.macro.window_title || state.macro.app}' 창을 앞으로 가져와 자동으로 작업합니다. 끝날 때까지 마우스·키보드를 건드리지 마세요.`
+    : $('#opt-headless').checked ? ''
+      : xlMacro ? 'Excel 창이 열려 자동으로 작업합니다. 건드리지 말고 지켜보세요.' : '자동 실행용 브라우저 창이 열립니다. 건드리지 말고 지켜보세요.';
+  if (extra.resume_from) $('#run-msg').textContent = `${extra.resume_from}단계부터 중단 파일로 이어서 실행합니다.`;
+  state.runWatching = true;
   const job = await runJob({
     kind: 'run', mid: $('#macro-select').value, values,
-    checks: $('#opt-checks').checked, allow_changes: $('#opt-allow').checked, headless: $('#opt-headless').checked,
-  }, 'run', [$('#btn-run')], '매크로 실행');
+    checks: $('#opt-checks').checked, allow_changes: $('#opt-allow').checked, headless: $('#opt-headless').checked, ...extra,
+  }, 'run', [$('#btn-run')], '매크로 실행', null, renderPaused);
+  state.runWatching = false;
   $('#run-msg').textContent = '';
+  delete $('#run-result').dataset.paused;
   if (job.result) renderRunResult(job.result);
-};
+}
+
+// 엑셀 매크로가 멈췄을 때: 그때까지 한 작업(_중단.xlsx)으로 멈춘 단계부터 이어서 실행
+function addResumeButton(box, r, runName) {
+  const part = (r.downloads || []).find((f) => /_중단\.xlsx$/.test(f));
+  if (r.kind !== 'excel' || r.success || !r.stopped_at || !part) return;
+  const div = document.createElement('div');
+  div.className = 'resume-box';
+  div.innerHTML = `<b>▶ 이어서 실행</b> <span class="hint">원인을 고친 뒤(파일 수정·✏️ 매크로 고치기 등) 누르면, 그때까지 한 작업(${esc(part)})으로 <b>${r.stopped_at}단계부터</b> 이어서 합니다.</span>
+    <button class="primary sm" type="button">${r.stopped_at}단계부터 이어서 실행</button>`;
+  $('button', div).onclick = () => runMacro({ resume_from: r.stopped_at, resume_file: `runs/${runName}/${part}` });
+  box.querySelector('.stop-card')?.after(div);
+}
 
 // 멈춘 곳 카드: 몇 단계 · 무엇을 하던 중 · 원인 · 해결 방법 · 자세한 오류 (매크로 실행·AI 직원 결과에서 같이 씀)
 function stopCard(r, runName) {
@@ -1481,6 +1862,7 @@ function renderRunResult(r) {
     ${rest.map((s) => `<tr class="not-run"><td>${s.step}</td><td>${tag('실행 안 함', '')}</td><td>${esc(s.action)}</td><td>${esc(s.target)}</td><td>${esc(s.description || '')}</td></tr>`).join('')}
     </tbody></table></div>` : ''}`;
   animateRows($('tbody', box));
+  addResumeButton(box, r, runName);
   if (r.success && r.downloads.length) addNextActions(box, `runs/${runName}/${r.downloads[0]}`);
   box.scrollIntoView({ behavior: 'smooth' });
   if (r.success) confetti();
@@ -1676,7 +2058,7 @@ function renderChainResult(r) {
 }
 
 // ================================================================ 🏢 부서 매뉴얼 포털 (별도 서비스) 바로가기
-// 이 프로그램은 개인용. 부서와 나눌 매뉴얼은 📦 공유용으로 내보내 포털에 올린다 (포털은 로그인·부서별 권한)
+// 이 프로그램은 개인용. 부서와 나눌 매뉴얼은 PDF로 받아 포털에 올린다 (포털은 로그인·부서별 권한)
 async function portalInfo() {
   try { return await api('/api/portal'); } catch (e) { return { url: '', alive: false }; }
 }
@@ -1689,8 +2071,7 @@ async function refreshPortalLink() {
 function openPortalSettings(p, why = '') {
   openStaffModal('부서 매뉴얼 포털', `
     ${why ? `<p class="warn">${esc(why)}</p>` : ''}
-    <p class="hint">부서 매뉴얼 포털은 이 프로그램과 따로 실행되는 <b>부서 공유용 화면</b>입니다. 로그인한 부서원만 그 부서 매뉴얼을 볼 수 있습니다.<br>
-      부서와 나눌 매뉴얼은 매뉴얼 화면의 <b>📦 공유용 내보내기</b>로 파일을 받아 포털에 올리세요.</p>
+    <p class="hint">매뉴얼은 <b>⬇ PDF 다운로드</b>로 받아 포털에 올리세요.</p>
     <label class="rn-label">포털 주소<input id="pt-url" maxlength="200" value="${esc(p.url || '')}" placeholder="http://localhost:8100"></label>
     <div class="actions"><button class="primary" id="pt-save" type="button">저장</button>
       <button class="ghost" id="pt-open" type="button">포털 열기 ↗</button></div>`);
@@ -1703,14 +2084,16 @@ function openPortalSettings(p, why = '') {
   };
   $('#pt-open').onclick = () => { const u = $('#pt-url').value.trim(); if (u) window.open(u, '_blank', 'noopener'); };
 }
-$('#portal-link').onclick = async (e) => {
-  e.preventDefault();
-  const p = await portalInfo();
-  if (p.alive) window.open(p.url, '_blank', 'noopener');
-  else openPortalSettings(p, `포털(${p.url || '주소 미설정'})에 연결할 수 없습니다. 포털이 켜져 있는지, 주소가 맞는지 확인하세요.`);
-};
-$('#portal-set').onclick = async () => openPortalSettings(await portalInfo());
-refreshPortalLink();
+if ($('#portal-link')) {   // 포털 링크는 미완성이라 화면에서 잠시 뺌 (index.html 주석) — 다시 넣으면 그대로 동작
+  $('#portal-link').onclick = async (e) => {
+    e.preventDefault();
+    const p = await portalInfo();
+    if (p.alive) window.open(p.url, '_blank', 'noopener');
+    else openPortalSettings(p, `포털(${p.url || '주소 미설정'})에 연결할 수 없습니다. 포털이 켜져 있는지, 주소가 맞는지 확인하세요.`);
+  };
+  $('#portal-set').onclick = async () => openPortalSettings(await portalInfo());
+  refreshPortalLink();
+}
 
 // ================================================================ ✏️ 녹화(매뉴얼) 이름 바꾸기
 function renameRecording(rid, cur, done) {
@@ -1785,8 +2168,8 @@ function renderLibrary() {
     <td><select class="lib-dept-sel" aria-label="분류">${opts(i.dept)}</select></td>
     <td class="num">${i.steps || '-'}</td><td>${esc(i.updated)}</td>
     <td class="lib-act"><button class="sm" type="button" data-go="${esc(i.id)}">열기 →</button>
-      <a class="button sm ghost" href="/api/manuals/${encodeURIComponent(i.id)}/pdf" title="PDF 다운로드">PDF</a>
-      <a class="button sm ghost" href="/api/manuals/${encodeURIComponent(i.id)}/export" title="부서 매뉴얼 포털에 올릴 파일 (글·사진 + PDF)">📦 공유용</a></td></tr>`).join('');
+      <a class="button sm ghost" href="/api/manuals/${encodeURIComponent(i.id)}/pdf" data-pdf="${esc(i.id)}" title="PDF 다운로드 (개인정보 가리기 확인 후)">PDF</a>
+      <button class="ghost sm danger" type="button" data-libdel="${esc(i.id)}" title="이 매뉴얼 삭제 (되돌리기 가능)" aria-label="${esc(i.name)} 삭제">🗑</button></td></tr>`).join('');
   $('#lib-empty').hidden = rows.length > 0;
   $('#lib-empty').textContent = state.lib.q ? '검색 결과가 없습니다.'
     : total ? '이 분류에 넣은 매뉴얼이 없습니다. 다른 목록에서 매뉴얼의 분류를 바꾸거나, 체크한 뒤 "분류로 옮기기"를 누르세요.'
@@ -1800,13 +2183,110 @@ function renderLibrary() {
     };
     $('[data-go]', tr).onclick = () => { state.recId = id; showTab('manual'); };
     $('[data-rename]', tr).onclick = () => renameRecording(id, data.items.find((x) => x.id === id).name, loadLibrary);
+    const pdf = $('[data-pdf]', tr);
+    if (pdf) pdf.onclick = (e) => { e.preventDefault(); openPrivacy(id); };
+    $('[data-libdel]', tr).onclick = () => openLibDelete([id]);
   });
+  const ld = data.last_delete;
+  $('#lib-del-undo-row').hidden = !ld;
+  if (ld) $('#lib-del-undo-msg').textContent = `🗑 ${ld.at}에 ${ld.mode === 'all' ? '녹화까지' : '매뉴얼'} 삭제: `
+    + ld.names.slice(0, 3).map((n) => `'${n}'`).join(', ') + (ld.names.length > 3 ? ` 외 ${ld.names.length - 3}개` : '');
   $('#lib-all').checked = rows.length > 0 && rows.every((i) => sel.has(i.id));
   $('#lib-move').innerHTML = opts('__none__').replace('selected', '');
   libBulkBar();
   const last = data.last_replace;
   $('#rep-undo').hidden = !last;
   if (last) $('#rep-undo').title = `${last.at} · '${last.find}' → '${last.replace}' (${last.count}개 매뉴얼)`;
+}
+
+// ---------------- 🔒 PDF 반출 전 가리기 확인 (원본은 그대로, 내보내는 PDF에만 적용)
+// 글: 개인정보 칸에 입력한 값·주민/전화/이메일/계좌 모양 → '홍*동' 모양 (체크 해제하면 그대로)
+// 사진: 끌어서 검은 상자 칠하기, 상자를 누르면 지움. 녹화 때 자동으로 가린 곳은 이미 검게 보임
+async function openPrivacy(rid) {
+  let d;
+  try { d = await api(`/api/manuals/${encodeURIComponent(rid)}/privacy`); } catch (e) { toast(e.message, 'bad'); return; }
+  const boxes = JSON.parse(JSON.stringify(d.boxes || {}));
+  const nBox = () => Object.values(boxes).reduce((a, b) => a + b.length, 0);
+  openStaffModal('🔒 PDF로 내보내기 전 개인정보 가리기', `
+    <p class="pv-note">원본 녹화·매뉴얼은 그대로 두고 <b>내보내는 PDF에만</b> 적용합니다.
+      ${d.auto_mask === false ? '이 녹화는 자동 가리기를 끄고 녹화했습니다.' : d.auto_masked ? '녹화 때 사진 속 개인정보를 이미 자동으로 가렸습니다 (사진에서 검게 보이는 곳).' : ''}
+      자동 감지는 놓칠 수 있으니 사진을 한 번 훑어봐 주세요.</p>
+    <div class="vlabel">글자 <small class="hint">체크한 것은 PDF에서 오른쪽 모양으로 바뀝니다</small></div>
+    <div class="pv-cands">${(d.candidates || []).map((c, i) => `<label class="pv-cand"><input type="checkbox" data-c="${i}" ${c.on ? 'checked' : ''}>
+        <span class="pv-from">${esc(c.text)}</span> → <b>${esc(c.masked)}</b> <small>${esc(c.why)}</small></label>`).join('') || '<p class="hint">자동으로 찾은 개인정보 글자가 없습니다.</p>'}</div>
+    <label>더 가릴 글자 <small class="hint">쉼표로 여러 개 (예: 고객 이름, 회사 내부 코드)</small><input id="pv-words" value="${esc((d.words || []).join(', '))}" placeholder="예: 홍길동, 김예시"></label>
+    <div class="vlabel">사진 ${d.images.length}장 <small class="hint">가릴 곳을 마우스로 끌어 칠하세요 · 칠한 상자를 누르면 지워집니다</small> <span class="chip" id="pv-count"></span></div>
+    <div class="pv-imgs">${d.images.map((im, i) => `<div class="pv-img" data-k="${esc(im.key)}">
+        <div class="pv-bar"><b>${i + 1}</b><span class="spacer"></span>
+          <button type="button" class="ghost xs" data-all title="이 사진의 상자를 다른 모든 사진의 같은 위치에도">⧉ 모든 사진에 같은 위치</button>
+          <button type="button" class="ghost xs danger" data-clear>지우기</button></div>
+        <div class="pv-canvas"><img src="${esc(im.url)}" alt="" draggable="false"></div></div>`).join('') || '<p class="hint">이 매뉴얼에는 사진이 없습니다.</p>'}</div>
+    <div class="actions"><button class="ghost" id="pv-save">저장만</button><span class="spacer"></span>
+      <button class="primary" id="pv-pdf">🔒 가리고 PDF 받기</button></div>`);
+  const drawBoxes = (wrap) => {
+    const k = wrap.dataset.k, cv = $('.pv-canvas', wrap);
+    $$('.pv-box', cv).forEach((x) => x.remove());
+    (boxes[k] || []).forEach((b, j) => {
+      const el = document.createElement('div');
+      el.className = 'pv-box'; el.title = '눌러서 지우기';
+      Object.assign(el.style, { left: `${b[0] * 100}%`, top: `${b[1] * 100}%`, width: `${b[2] * 100}%`, height: `${b[3] * 100}%` });
+      el.onmousedown = (e) => { e.stopPropagation(); e.preventDefault(); boxes[k].splice(j, 1); drawBoxes(wrap); count(); };
+      cv.appendChild(el);
+    });
+  };
+  const count = () => { $('#pv-count').textContent = `칠한 상자 ${nBox()}개`; };
+  $$('#sm-body .pv-img').forEach((wrap) => {
+    const k = wrap.dataset.k, cv = $('.pv-canvas', wrap);
+    drawBoxes(wrap);
+    cv.onmousedown = (e) => {   // 끌어서 상자 그리기 (0~1 비율로 저장 — 사진 크기와 상관없이)
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const r = cv.getBoundingClientRect();
+      const fx = (x) => Math.min(1, Math.max(0, (x - r.left) / r.width)), fy = (y) => Math.min(1, Math.max(0, (y - r.top) / r.height));
+      const x0 = fx(e.clientX), y0 = fy(e.clientY);
+      const tmp = document.createElement('div'); tmp.className = 'pv-box drawing'; cv.appendChild(tmp);
+      const move = (ev) => {
+        const x1 = fx(ev.clientX), y1 = fy(ev.clientY);
+        Object.assign(tmp.style, { left: `${Math.min(x0, x1) * 100}%`, top: `${Math.min(y0, y1) * 100}%`, width: `${Math.abs(x1 - x0) * 100}%`, height: `${Math.abs(y1 - y0) * 100}%` });
+      };
+      const up = (ev) => {
+        removeEventListener('mousemove', move); removeEventListener('mouseup', up); tmp.remove();
+        const x1 = fx(ev.clientX), y1 = fy(ev.clientY);
+        const b = [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)];
+        if (b[2] > 0.005 && b[3] > 0.005) { (boxes[k] ||= []).push(b.map((v) => Math.round(v * 10000) / 10000)); drawBoxes(wrap); count(); }
+      };
+      addEventListener('mousemove', move); addEventListener('mouseup', up);
+    };
+    $('[data-clear]', wrap).onclick = () => { delete boxes[k]; drawBoxes(wrap); count(); };
+    $('[data-all]', wrap).onclick = () => {
+      const src = boxes[k] || [];
+      if (!src.length) { toast('먼저 이 사진에 상자를 칠하세요', 'info'); return; }
+      $$('#sm-body .pv-img').forEach((w) => { if (w !== wrap) { boxes[w.dataset.k] = [...(boxes[w.dataset.k] || []), ...src.map((b) => [...b])]; drawBoxes(w); } });
+      count(); toast('다른 사진의 같은 위치에도 칠했습니다', 'ok');
+    };
+  });
+  count();
+  const save = async () => {
+    const skip = (d.candidates || []).filter((c, i) => !$(`#sm-body [data-c="${i}"]`).checked).map((c) => c.text);
+    const words = $('#pv-words').value.split(',').map((x) => x.trim()).filter(Boolean);
+    await api(`/api/manuals/${encodeURIComponent(rid)}/privacy`, { method: 'PUT', body: { boxes, skip, words } });
+  };
+  $('#pv-save').onclick = async () => { try { await save(); toast('가리기 설정을 저장했습니다', 'ok'); } catch (e) { toast(e.message, 'bad'); } };
+  $('#pv-pdf').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.classList.add('loading'); btn.disabled = true;
+    try {
+      await save();
+      const r = await fetch(`/api/manuals/${encodeURIComponent(rid)}/pdf`);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `PDF를 만들지 못했습니다 (${r.status})`);
+      const name = decodeURIComponent((r.headers.get('Content-Disposition') || '').match(/filename\*=UTF-8''([^;]+)/)?.[1] || '') || '매뉴얼.pdf';
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      closeStaffModal(); toast('개인정보를 가린 PDF를 받았습니다', 'ok');
+    } catch (err) { toast(err.message, 'bad'); }
+    btn.classList.remove('loading'); btn.disabled = false;
+  };
 }
 
 function libBulkBar() {
@@ -1906,6 +2386,50 @@ $('#rep-apply').onclick = async () => {
     loadLibrary();
   } catch (e) { toast(e.message, 'bad'); }
 };
+// ---------------- 🗑 매뉴얼 삭제: 보관함(trash/)으로 옮기고, 마지막 삭제는 [↶ 되돌리기]
+function openLibDelete(rids) {
+  const items = rids.map((id) => state.lib.data.items.find((x) => x.id === id)).filter(Boolean);
+  if (!items.length) return;
+  const names = items.slice(0, 5).map((i) => `<li>${esc(i.name)}</li>`).join('') + (items.length > 5 ? `<li>외 ${items.length - 5}개</li>` : '');
+  openStaffModal(`🗑 매뉴얼 ${items.length}개 삭제`, `
+    <ul class="ld-names">${names}</ul>
+    <label class="opt"><input type="radio" name="ld-mode" value="manual" checked><span><b>매뉴얼만 삭제</b>
+      <small>녹화·매크로는 남습니다. ③ 매뉴얼에서 언제든 다시 만들 수 있습니다.</small></span></label>
+    <label class="opt"><input type="radio" name="ld-mode" value="all"><span><b>녹화까지 모두 삭제</b>
+      <small>녹화(사진)·매뉴얼·매크로·실행 결과를 함께 지웁니다. AI 직원·업무 연결이 쓰는 매크로면 지우지 않습니다.</small></span></label>
+    <p class="hint">바로 없어지지 않고 보관함(trash 폴더)으로 옮겨집니다. 마지막 삭제는 [↶ 되돌리기]로 되살릴 수 있습니다.</p>
+    <div class="actions"><button class="primary danger" id="ld-go" type="button">삭제</button>
+      <button class="ghost" id="ld-cancel" type="button">취소</button></div>`);
+  $('#ld-cancel').onclick = closeStaffModal;
+  $('#ld-go').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const mode = $('input[name=ld-mode]:checked').value;
+    btn.disabled = true;
+    try {
+      const r = await api('/api/library/delete', { body: { rids, mode } });
+      closeStaffModal();
+      rids.forEach((id) => state.lib.sel.delete(id));
+      if (mode === 'all' && rids.includes(state.recId)) state.recId = '';
+      toast(`${r.count}개 ${mode === 'all' ? '녹화·매뉴얼' : '매뉴얼'}을 삭제했습니다 (↶ 되돌리기 가능)`, 'ok');
+      await loadLibrary();
+      loadRecordings().catch(() => {});
+    } catch (err) { btn.disabled = false; toast(err.message, 'bad'); }
+  };
+}
+$('#lib-del-go').onclick = () => openLibDelete([...state.lib.sel]);
+$('#lib-del-undo').onclick = async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const r = await api('/api/library/delete/undo', { body: {} });
+    toast(`되돌렸습니다: ${r.names.map((n) => `'${n}'`).join(', ')}`
+      + (r.skipped.length ? ` (같은 이름이 새로 생긴 ${r.skipped.length}개는 건너뜀)` : ''), 'ok');
+    await loadLibrary();
+    loadRecordings().catch(() => {});
+  } catch (err) { toast(err.message, 'bad'); }
+  btn.disabled = false;
+};
+
 $('#rep-undo').onclick = async () => {
   try {
     const r = await api('/api/library/replace/undo', { body: {} });
@@ -1930,8 +2454,8 @@ const STAFF_STATUS = {
   done: { label: '완료 보고', cls: 'ok', order: 3 },
   idle: { label: '대기', cls: '', order: 4 },
 };
-const STEP_ICON = { run: '▶', calc: '🧮', ai: '🤖', approve: '📝', output: '📦' };
-const STEP_LABEL = { run: '개별 업무 실행', calc: '계산·합치기', ai: 'AI에게 시키기', approve: '팀장 확인', output: '결과물 만들기' };
+const STEP_ICON = { recv: '📥', run: '▶', calc: '🧮', ai: '🤖', approve: '📝', output: '📦' };
+const STEP_LABEL = { recv: '다른 직원 결과 받기', run: '개별 업무 실행', calc: '계산·합치기', ai: 'AI에게 시키기', approve: '팀장 확인', output: '결과물 만들기' };
 state.staff = { list: [], avatars: [], summary: {} };
 const prevStaffStatus = {};
 const runFile = (run, f) => `<a href="/files/runs/${encodeURIComponent(run)}/${encodeURIComponent(f)}">${esc(f)}</a>`;
@@ -2049,26 +2573,29 @@ function staffCard(s) {
       <p>${esc(last.summary)}</p>
       ${(last.steps || []).some((x) => x.status !== 'done') ? `<ul class="sc-steps">${last.steps.map((x) =>
         `<li>${x.status === 'done' ? '✅' : '❌'} ${esc(x.name)}${x.status !== 'done' ? ` — ${esc(x.message || '')}` : ''}</li>`).join('')}</ul>` : ''}
-      ${ai ? `<details class="sc-ai"><summary>🤖 ${esc(ai.name)} (AI 작성)</summary><div>${esc(ai.text).replace(/\n/g, '<br>')}</div></details>` : ''}
+      ${ai ? `<div class="sc-ai-open"><div class="sc-ai-head">🤖 <b>${esc(ai.name)}</b> <small>AI 작성</small>
+          <button class="ghost xs" data-act="ai-full" title="AI가 쓴 글 전체를 크게 보기">🔍 크게 보기</button></div>
+        <div class="md">${mdLite(ai.text)}</div></div>` : ''}
       ${(last.files || []).length ? `<p class="sc-files">📎 ${last.files.map(relFile).join(', ')}</p>` : ''}
       <div class="actions"><button class="sm" data-act="ack">확인했습니다</button></div>
     </div>`;
   } else if (last) {
-    body = `<p class="sc-recent">최근: ${esc(last.at.slice(5, 16).replace('T', ' '))} · ${esc(last.duty || '')} ${esc(last.summary)}</p>`;
+    body = `<p class="sc-recent">최근: ${esc(last.at.slice(5, 16).replace('T', ' '))} · ${esc(last.duty || '')} ${esc(last.summary)}</p>
+      ${(last.ai_texts || []).length ? `<button class="ghost sm sc-ai-btn" data-act="ai-full">🤖 지난 근무 AI 글 보기 (${esc(last.ai_texts[0].name)})</button>` : ''}`;
   }
   return `<article class="staff-card st-${s.status}" data-sid="${esc(s.id)}">
     <div class="sc-top">
       <div class="sc-ava">${s.avatar}</div>
-      <div class="sc-id"><b>${esc(s.name)}</b><small>담당 업무 ${duties.length}개${s.runs ? ` · 근무 ${s.runs}회 · 성공률 <b class="${s.rate >= 80 ? 'c-okd' : s.rate >= 50 ? 'c-warnd' : 'c-badd'}">${s.rate}%</b>` : ''}${s.role ? ` · ${esc(s.role)}` : ''}</small></div>
-      <button class="ghost xs sc-set" data-act="settings" title="설정·담당 업무·해고" aria-label="${esc(s.name)} 설정">⚙</button>
+      <div class="sc-id"><b>${esc(s.name)} <button class="ghost xs sc-rename" data-act="rename" title="직원·업무 묶음 이름 바꾸기" aria-label="${esc(s.name)} 이름 바꾸기">✏️ 이름</button></b><small>담당 업무 ${duties.length}개${s.runs ? ` · 근무 ${s.runs}회 · 성공률 <b class="${s.rate >= 80 ? 'c-okd' : s.rate >= 50 ? 'c-warnd' : 'c-badd'}">${s.rate}%</b>` : ''}${s.role ? ` · ${esc(s.role)}` : ''}</small></div>
+      <button class="ghost xs sc-set" data-act="settings" title="설정·담당 업무·해고" aria-label="${esc(s.name)} 설정">⚙ 설정</button>
     </div>
     <div class="sc-tags">${tag(st.label, st.cls)}
       ${s.ask_each_time ? '<span class="chip" title="AI 판단이 필요할 때마다 보고받기">🔔 수시 보고</span>' : ''}</div>
     <ul class="sc-duties">${duties.map((d) => `<li>
         <span class="sd-name" title="${esc(d.steps.map((x) => `${STEP_ICON[x.type]} ${x.name}`).join('  →  '))}">${esc(d.name)}
-          <small>${d.steps.length}단계 · ${d.verified ? '✔ 검증' : '🎓 첫 근무 전'}${d.schedule?.on ? ` · <b class="c-sched">⏰ ${esc(scheduleText(d.schedule))}</b>` : ''}</small></span>
+          <small>${d.steps.length}단계 · ${d.verified ? '✔ 검증' : '🎓 첫 근무 전'}${d.schedule?.on ? ` · <b class="c-sched">⏰ ${esc(scheduleText(d.schedule))}</b>` : ''}${d.after?.on ? ` · <b class="c-sched">🔗 ${esc((d.after.staff || []).map((id) => (state.staff.list.find((x) => x.id === id) || {}).name || '?').join('·'))} 끝나면</b>` : ''}</small></span>
         <button class="sm" data-act="assign" data-did="${esc(d.id)}" ${busy ? 'disabled' : ''} title="이 업무 묶음 지시">📋 지시</button>
-        <button class="ghost xs" data-act="schedule" data-did="${esc(d.id)}" title="예약 근무 (정해진 시각에 자동 지시)">⏰</button>
+        <button class="ghost xs" data-act="schedule" data-did="${esc(d.id)}" title="자동 근무: 정해진 시각에, 또는 다른 직원이 끝나면 이어서">⏰</button>
         <button class="ghost xs" data-act="manual" data-did="${esc(d.id)}" title="매뉴얼">📘</button></li>`).join('')
       || '<li class="sd-empty">맡은 업무 묶음이 없습니다</li>'}</ul>
     ${body}
@@ -2096,6 +2623,8 @@ async function staffAction(act, sid, data = {}) {
       await api(`/api/staff/${sid}/ack`, { body: {} });
     } else if (act === 'assign') return openAssign(s, data.did);
     else if (act === 'settings') return openStaffSettings(s);
+    else if (act === 'rename') return openStaffRename(s);
+    else if (act === 'ai-full') return openAiTexts(s, (s.history || [])[0]);
     else if (act === 'history') return openStaffHistory(s);
     else if (act === 'manual') return openStaffManual(s, data.did);
     else if (act === 'add-duty') return openDutyEditor({ staff: s });
@@ -2199,12 +2728,12 @@ async function openTalkHire(keep = false) {
       <div><div class="vlabel">얼굴</div>${avatarPicker(t.avatar)}</div>
     </div>
     ${staffOptions(t.opts || {})}`}
-    <p class="sm-note">AI가 애매한 부분을 먼저 묻고, 계획을 결재받은 뒤 <b>직접 한 번 해 봅니다(첫 근무)</b>. ${fe ? '결과를 확인하면 그 과정이 개별 업무(매크로)로 저장되어 업무 묶음의 빈칸에 들어갑니다.'
-      : '결과를 확인하고 고용하면 그 과정이 매크로·매뉴얼로 저장되어 다음부터는 같은 방법으로 근무합니다.'}
-      매수·매도·주문·결제·이체 같은 금융 거래는 AI가 누를 수 없게 막혀 있습니다.</p>
+    <p class="sm-note">AI가 묻고 → 계획 결재 → 한 번 해 봅니다. 금융 거래는 막혀 있습니다.</p>
+    <div id="tk-recent"></div>
     <div class="actions">${fe ? '<button class="ghost" id="tk-cancel-fe">← 업무 묶음으로 돌아가기</button>' : ''}<span class="spacer"></span><button class="primary" id="tk-next" ${state.hasKey ? '' : 'disabled'}>💬 AI에게 설명하기</button></div>`);
   bindHireTabs();
   if (fe) $('#tk-cancel-fe').onclick = () => { state.talk = {}; openDutyEditor({ ...fe.args, restore: fe.ed }); };
+  showTalkRecent();
   $('#tk-next').onclick = async (e) => {
     let url = $('#tk-url').value.trim();
     if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`;
@@ -2213,10 +2742,34 @@ async function openTalkHire(keep = false) {
       opts: fe ? {} : { confirm_daily: $('#sf-daily').checked, ask_each_time: $('#sf-each').checked } });
     if (t.goal.length < 5) { toast('업무를 조금 더 자세히 설명해 주세요', 'bad'); return; }
     if (!/^https?:\/\/\S+$/.test(t.url)) { toast('시작 사이트 주소를 넣어 주세요 (https://...)', 'bad'); return; }
-    e.currentTarget.classList.add('loading'); e.currentTarget.disabled = true;
+    const btn = e.currentTarget;   // await 뒤에는 e.currentTarget이 비므로 미리 잡아 둔다
+    btn.classList.add('loading'); btn.disabled = true;
     try { t.clar = await api('/api/talk/clarify', { body: { goal: t.goal, url: t.url } }); talkAsk(); }
-    catch (err) { toast(err.message, 'bad'); e.currentTarget.classList.remove('loading'); e.currentTarget.disabled = false; }
+    catch (err) { toast(err.message, 'bad'); btn.classList.remove('loading'); btn.disabled = false; }
   };
+}
+
+// 지난 첫 근무 결과 다시 보기 (창을 닫거나 새로고침해도 원인·대체 방안을 볼 수 있게)
+async function showTalkRecent() {
+  const box = $('#tk-recent');
+  if (!box) return;
+  let list = [];
+  try { list = await api('/api/talk/recent'); } catch { return; }
+  if (!list.length || !$('#tk-recent')) return;
+  const mark = { done: '✅', partial: '🟡', blocked: '⛔', needs_login: '🔐', needs_human: '🙋' };
+  box.innerHTML = `<details class="tk-draft"><summary>🕘 지난 첫 근무 결과 다시 보기 (${list.length})</summary><ul class="tk-recent">
+    ${list.map((r) => `<li><a href="#" data-run="${esc(r.run)}">${mark[r.status] || '⚠️'} ${esc(r.time)} · ${esc(r.goal)}</a></li>`).join('')}</ul></details>`;
+  $$('#tk-recent [data-run]').forEach((a) => (a.onclick = async (e) => {
+    e.preventDefault();
+    try {
+      const o = await api(`/api/talk/recent/${encodeURIComponent(a.dataset.run)}`);
+      const t = state.talk;
+      Object.assign(t, { goal: o.goal, url: o.start_url, out: o,
+        plan: t.plan || { goal: o.goal, title: String(o.goal || '새 업무').slice(0, 20) }, prevRuns: o.prev_runs || [] });
+      t.plan.goal = o.goal;
+      talkResult();
+    } catch (err) { toast(err.message, 'bad'); }
+  }));
 }
 
 function talkAsk() {
@@ -2241,9 +2794,10 @@ function talkAsk() {
       const v = $('input[type=radio]:checked', box)?.value;
       return { question: q.question, answer: v === '__own' ? $('.tk-own-text', box).value.trim() : v || q.default };
     });
-    e.currentTarget.classList.add('loading'); e.currentTarget.disabled = true;
+    const btn = e.currentTarget;
+    btn.classList.add('loading'); btn.disabled = true;
     try { t.plan = await api('/api/talk/plan', { body: { goal: t.goal, url: t.url, answers: t.answers } }); talkPlan(); }
-    catch (err) { toast(err.message, 'bad'); e.currentTarget.classList.remove('loading'); e.currentTarget.disabled = false; }
+    catch (err) { toast(err.message, 'bad'); btn.classList.remove('loading'); btn.disabled = false; }
   };
 }
 
@@ -2257,10 +2811,10 @@ function talkPlan() {
       ${p.caution ? `<p class="c-warn">⚠ ${esc(p.caution)}</p>` : ''}</div>
     <label>AI 직원에게 줄 업무 지시문 <small>기준 수치가 맞는지 확인하고, 필요하면 고치세요</small>
       <textarea id="tk-goal2" rows="4">${esc(p.goal)}</textarea></label>
-    <p class="sm-note">승인하면 AI 직원이 <b>창 없이</b> 사이트에서 직접 해 봅니다 (보통 1~3분). 진행 상황이 아래에 실시간으로 보입니다. 이 창을 닫지 마세요.</p>
+    <p class="sm-note">보통 1~3분 걸립니다. 이 창을 닫지 마세요.</p>
     <div class="actions"><button class="ghost" id="tk-back">← 되묻기로</button><button class="primary" id="tk-go">✔ 승인하고 첫 근무 시작</button></div>`);
   $('#tk-back').onclick = talkAsk;
-  $('#tk-go').onclick = () => { p.goal = $('#tk-goal2').value.trim() || p.goal; talkWork(); };
+  $('#tk-go').onclick = () => { p.goal = $('#tk-goal2').value.trim() || p.goal; t.prevRuns = []; talkWork(); };   // 새 계획: 시도 횟수 처음부터
 }
 
 async function talkWork(loginInfo = null) {
@@ -2270,7 +2824,7 @@ async function talkWork(loginInfo = null) {
     <pre class="log tk-log" id="tk-log"></pre>`);
   let job;
   try {
-    const { id } = await api('/api/jobs', { body: { kind: 'agent', goal: t.plan.goal, url: t.url, login: loginInfo } });
+    const { id } = await api('/api/jobs', { body: { kind: 'agent', goal: t.plan.goal, url: t.url, login: loginInfo, prev_runs: t.prevRuns || [] } });
     while (true) {
       await sleep(1000);
       job = await api(`/api/jobs/${id}`);
@@ -2280,7 +2834,10 @@ async function talkWork(loginInfo = null) {
       log.scrollTop = log.scrollHeight;
       if (job.status !== 'running') break;
     }
-  } catch (e) { toast(e.message, 'bad'); return talkPlan(); }
+  } catch (e) {   // 시작하지 못함: 계획 화면(있으면) 또는 지난 결과 화면으로 돌아감
+    toast(e.message, 'bad');
+    return (t.plan && t.plan.steps) ? talkPlan() : (t.out ? talkResult() : openTalkHire(true));
+  }
   t.out = job.result;
   talkResult();
 }
@@ -2295,8 +2852,11 @@ function talkResult() {
       : o.status === 'needs_human' ? '🙋 사람의 도움이 필요합니다' : o.status === 'blocked' ? '⛔ 안전 규칙으로 멈췄습니다'
       : o.status === 'partial' ? '🟡 목표를 다 이루지 못했습니다' : '⚠️ 끝까지 하지 못했습니다'}</b>
       <p>${esc(o.message || '결과를 받지 못했습니다.')}</p>
+      ${o.ai_calls != null ? `<p class="sm-note">${(o.attempt || 1) > 1 ? `같은 업무 ${o.attempt}번째 시도 · ` : ''}이번 AI 호출 ${o.ai_calls}번${(o.attempt || 1) > 1 ? ` · 이 업무 합계 ${o.ai_calls_total || o.ai_calls}번` : ''}</p>` : ''}
       ${(o.checklist || []).length ? `<ul class="tk-check">${o.checklist.map((c) => `<li>${c.done === true ? '✅' : '❌'} <b>${esc(c.condition)}</b>${c.how ? ` — ${esc(c.how)}` : ''}</li>`).join('')}</ul>` : ''}
       ${(o.outputs || []).length ? `<p class="sc-files">📎 ${o.outputs.map((f) => runFile(run, f)).join(', ')}</p>` : ''}</div>
+    ${ok ? '' : stopAdvice(o.advice)}
+    ${ok ? '' : stopDetail(o.detail)}
     ${o.status === 'needs_login' ? `<div class="login-box"><b>🔐 ${esc(o.login_domain || '')} 로그인 정보</b>
       <div class="form-grid"><label>아이디<input id="tl-user" autocomplete="off"></label><label>비밀번호<input id="tl-pw" type="password" autocomplete="off"></label></div>
       <label class="check"><input type="checkbox" id="tl-save"> 이 PC에 저장 (Windows 자격 증명 관리자 · 다음 근무부터 입력 안 함)</label>
@@ -2321,9 +2881,19 @@ function talkResult() {
     talkWork({ user, password, save: $('#tl-save').checked, domain: o.login_domain });
   };
   if ($('#tl-window')) $('#tl-window').onclick = async () => { if (await openLoginWindow(t.url)) talkWork(); };
-  if (!ok) { $('#tk-again').onclick = () => talkWork(); return; }
+  bindViewAllow(() => talkResult());
+  if ($('#tk-rerun')) $('#tk-rerun').onclick = () => {   // 제안한 지시문으로 바로 다시 근무
+    const g = $('#tk-next-goal').value.trim();
+    if (g.length < 5) { toast('지시문을 넣어 주세요', 'bad'); return; }
+    if (!retryConfirm(o)) return;
+    t.plan = { ...(t.plan || {}), goal: g, title: (t.plan && t.plan.title) || g.slice(0, 20) };
+    nextAttempt(t, o);
+    talkWork();
+  };
+  if (!ok) { $('#tk-again').onclick = () => { if (retryConfirm(o)) { nextAttempt(t, o); talkWork(); } }; return; }
   $('#tk-hire').onclick = async (e) => {
-    e.currentTarget.classList.add('loading'); e.currentTarget.disabled = true;
+    const btn = e.currentTarget;
+    btn.classList.add('loading'); btn.disabled = true;
     if (t.forEditor) {   // 업무 묶음의 빈 단계 채우기: 업무만 저장하고 조립 편집기로 돌아감
       try {
         const m = await api('/api/talk/save', { body: { run_dir: o.run_dir, plan: t.plan } });
@@ -2333,7 +2903,7 @@ function talkResult() {
         state.talk = {};
         toast(`개별 업무 '${m.name}'을(를) 만들어 업무 묶음에 넣었습니다`, 'ok');
         openDutyEditor({ ...fe.args, restore: fe.ed, newMacro: m });
-      } catch (err) { toast(err.message, 'bad'); e.currentTarget.classList.remove('loading'); e.currentTarget.disabled = false; }
+      } catch (err) { toast(err.message, 'bad'); btn.classList.remove('loading'); btn.disabled = false; }
       return;
     }
     try {
@@ -2342,8 +2912,101 @@ function talkResult() {
       closeStaffModal();
       toast(`${s.avatar} ${s.name} 직원을 고용했습니다 (검증 완료)`, 'ok');
       showTab('staff'); confetti();
-    } catch (err) { toast(err.message, 'bad'); e.currentTarget.classList.remove('loading'); e.currentTarget.disabled = false; }
+    } catch (err) { toast(err.message, 'bad'); btn.classList.remove('loading'); btn.disabled = false; }
   };
+}
+
+// AI 직원이 끝내지 못했을 때: 원인 · 해낸 것 · 대체 방안 · 고친 업무 설명
+// 같은 업무를 다시 시도: 이번 근무를 '앞선 시도'에 넣는다 (대안 분석이 같은 방법을 또 내지 않게, 횟수 세기)
+function nextAttempt(t, o) {
+  const run = (o.run_dir || '').split(/[\\/]/).pop();
+  t.prevRuns = [...(o.prev_runs || t.prevRuns || []), ...(run ? [run] : [])].slice(-5);
+}
+
+// 다시 해도 안 될 것 같거나 여러 번 실패했으면 비용을 알리고 한 번 더 묻는다
+function retryConfirm(o) {
+  const a = o.advice || {};
+  const n = (o.attempt || 1) + 1, total = o.ai_calls_total || o.ai_calls || 0;
+  if (a.retry_ok === false || n > 3) {
+    return confirm(`${a.retry_ok === false ? `다시 해도 같은 문제가 생길 가능성이 큽니다.\n${a.missing || ''}\n\n` : ''}`
+      + `${n}번째 시도입니다. 지금까지 이 업무에 AI를 ${total}번 불렀고, 다시 하면 최대 40번 더 부릅니다 (비용 발생).\n그래도 다시 실행할까요?`);
+  }
+  return true;
+}
+
+function stopAdvice(a) {
+  if (!a) return '';
+  if (a.retry_ok === false && a.new_goal) {   // 다시 실행을 권하지 않음: 이유 + 할 수 있는 범위로 바꾼 지시문 (실행은 확인 후)
+    return `<div class="sc-box stop-next no-retry"><b>🛑 이대로 다시 실행하는 것은 권하지 않습니다</b>
+      ${a.cause ? `<p><b>원인:</b> ${esc(a.cause)}</p>` : ''}
+      <p>${esc(a.missing || a.say || '')}</p>
+      ${a.say && a.say !== a.missing ? `<p>${esc(a.say)}</p>` : ''}
+      ${a.user_todo ? `<p class="c-warn">👉 팀장님이 먼저 할 일: ${esc(a.user_todo)}</p>` : ''}
+      <details class="tk-draft"><summary>할 수 있는 부분만 하는 지시문 (필요하면 고쳐서 실행)</summary>
+        <textarea id="tk-next-goal" rows="5">${esc(a.new_goal)}</textarea>
+        <div class="actions"><button class="ghost" id="tk-rerun">그래도 다시 실행 (AI 비용 듦)</button></div></details></div>
+      ${stopOptions(a)}`;
+  }
+  if (a.retry_ok === false) {
+    return `<div class="sc-box stop-next no-retry"><b>🛑 다시 실행하지 마세요</b>
+      ${a.cause ? `<p><b>원인:</b> ${esc(a.cause)}</p>` : ''}<p>${esc(a.say || a.missing || '')}</p>
+      ${a.user_todo ? `<p class="c-warn">👉 팀장님이 먼저 할 일: ${esc(a.user_todo)}</p>` : ''}</div>${stopOptions(a)}`;
+  }
+  const next = a.new_goal ? `<div class="sc-box stop-next"><b>🛠 ${a.user_todo ? '이것만 해 주시면 바꿔서 다시 하겠습니다' : '이렇게 바꿔서 다시 하겠습니다'}</b>
+      ${a.cause ? `<p><b>원인:</b> ${esc(a.cause)}</p>` : ''}
+      <p>${esc(a.say || '아래 지시문으로 다시 하겠습니다.')}</p>
+      ${a.user_todo ? `<p class="c-warn">👉 팀장님이 먼저 할 일: ${esc(a.user_todo)}</p>` : ''}
+      <label>다시 실행할 지시문 <small>필요하면 고치세요</small><textarea id="tk-next-goal" rows="5">${esc(a.new_goal)}</textarea></label>
+      ${(a.split_goals || []).length ? `<details class="tk-draft"><summary>나눠서 할 다음 단계 ${a.split_goals.length}개 (이번 단계가 성공한 뒤 따로 시키세요)</summary>
+        <ol>${a.split_goals.map((g) => `<li>${esc(g)}</li>`).join('')}</ol></details>` : ''}
+      <div class="actions"><button class="primary" id="tk-rerun">▶ 이대로 다시 실행</button></div></div>` : '';
+  return `${next}${stopOptions(a, !a.new_goal)}`;
+}
+
+// 다른 방법 목록 (비용 여부 표시)
+function stopOptions(a, open = true) {
+  return `<details class="tk-draft stop-advice" ${open ? 'open' : ''}><summary>💡 ${a.new_goal ? '다른 방법' : '원인과 대체 방안'}</summary>
+    ${!a.new_goal && a.cause ? `<p>${esc(a.cause)}</p>` : ''}
+    ${(a.progress || []).length ? `<p class="sm-note">이번에 해낸 것: ${a.progress.map(esc).join(' · ')}</p>` : ''}
+    <ol>${(a.options || []).map((x) => `<li><b>${esc(x.title)}</b> <span class="tag ${x.cost === '추가 비용 없음' ? 'ok' : 'warn'}">${esc(x.cost)}</span><br>${esc(x.how)}</li>`).join('')}</ol></details>`;
+}
+
+// AI 직원이 멈춘 이유 자세히: 어디서 · 무엇을 하려다 · 왜 · 다음에 할 일
+function stopDetail(d) {
+  if (!d) return '';
+  const l = d.last || {};
+  const row = (k, v) => (v ? `<tr><th>${k}</th><td>${esc(v)}</td></tr>` : '');
+  const blocked = (d.blocked || []).map((b) => `<li><b>${esc(b.target || '')}</b><br><small>${esc(b.why || '')}</small>`
+    + (b.thought ? `<br><small class="muted">AI 생각: ${esc(b.thought)}</small>` : '') + '</li>').join('');
+  const allow = (d.view_domains || []).map((v) => `<p class="sm-note">🔓 <b>${esc(v.domain)}</b> 조회 화면 허용: ${v.allowed ? '<b>켜짐</b>' : '꺼짐'}
+    <button class="sm ${v.allowed ? 'ghost' : ''}" data-view-allow="${esc(v.domain)}" data-on="${v.allowed ? '' : '1'}">${v.allowed ? '허용 끄기' : '이 사이트 조회 화면 허용'}</button><br>
+    <small class="hint">주소에 order 등이 들어가도 조회용인 화면으로 가기·탭 누르기만 허용합니다. 매수·매도·주문하기·확인·다음 단추와 값 입력은 계속 막습니다.</small></p>`).join('');
+  return `<details class="tk-draft stop-detail" open><summary>🔎 왜 멈췄나요</summary>
+    ${d.hint ? `<p><b>${esc(d.hint)}</b></p>` : ''}
+    <table class="kv">${row('멈춘 화면', [d.title, d.url].filter(Boolean).join(' · '))}
+      ${row('하려던 동작', [l.action, l.target ? `'${l.target}'` : '', l.value].filter(Boolean).join(' '))}
+      ${row('AI 생각', l.thought)}${row('오류 내용', d.error)}${row('AI 판단 횟수', d.turns ? `${d.turns}번` : '')}</table>
+    ${blocked ? `<p><b>⛔ 안전 규칙에 막힌 동작</b></p><ol>${blocked}</ol>` : ''}
+    ${allow}
+    ${(d.recent || []).length ? `<details><summary>직전에 한 일 ${d.recent.length}개</summary><ol class="mono-list">${d.recent.map((h) => `<li>${esc(h.replace(/^\d+\.\s*/, ''))}</li>`).join('')}</ol></details>` : ''}
+  </details>`;
+}
+
+// '조회 화면 허용' 단추 (멈춘 이유 상자 안) — 바꾼 뒤 redraw로 다시 그림
+function bindViewAllow(redraw) {
+  document.querySelectorAll('[data-view-allow]').forEach((btn) => {
+    btn.onclick = async () => {
+      const domain = btn.dataset.viewAllow, on = !!btn.dataset.on;
+      if (on && !confirm(`${domain} 의 조회 화면(주소에 order 등이 있어도)을 AI가 열어 보도록 허용할까요?\n매수·매도·주문하기·확인 단추와 값 입력은 계속 막힙니다.`)) return;
+      try {
+        const r = await api('/api/safety/view', { body: { domain, on } });
+        const t = state.talk && state.talk.out;
+        ((t && t.detail && t.detail.view_domains) || []).forEach((v) => { v.allowed = r.domains.includes(v.domain); });
+        toast(on ? `${domain} 조회 화면을 허용했습니다. [같은 계획으로 다시 시도]를 누르세요` : `${domain} 조회 화면 허용을 껐습니다`, 'ok');
+        redraw();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+  });
 }
 
 // ---------------- 로그인 (A: 로그인 기억 창 / B: 아이디·비밀번호)
@@ -2406,7 +3069,9 @@ bindGoTabs();
 function openSchedule(s, did) {
   const d = s.duties.find((x) => x.id === did);
   const sc = d.schedule?.on ? d.schedule : { on: false, kind: 'weekdays', time: '09:00', days: [0], day: 1 };
-  openStaffModal(`⏰ ${s.avatar} ${s.name} · ${d.name} 예약 근무`, `
+  const af = d.after?.on ? d.after : { on: false, staff: [] };
+  const others = state.staff.list.filter((x) => x.id !== s.id);
+  openStaffModal(`⏰ ${s.avatar} ${s.name} · ${d.name} 언제 근무할까요`, `
     <label class="opt"><input type="checkbox" id="sc-on" ${sc.on ? 'checked' : ''}><span><b>정해진 시각에 자동으로 근무 지시</b>
       <small>관리 프로그램이 켜져 있을 때만 동작합니다. 꺼져 있다가 켜지면 그날 시각이 지난 근무를 바로 지시합니다.</small></span></label>
     <div class="form-grid">
@@ -2420,15 +3085,23 @@ function openSchedule(s, did) {
     <p class="sm-note">예약 시각이 되면 <b>지시 창의 기본값</b>(날짜 규칙·녹화 때 파일 등)으로 지시합니다.
       ${s.confirm_daily !== false || !d.verified ? '이 직원은 <b>"오늘 수행할까요?" 결재</b>를 올립니다.' : '이 직원은 결재 없이 <b>바로 근무</b>합니다.'}
       매번 입력하는 값(비밀번호 등)이 있으면 근무하지 못하고 알려 드립니다 (로그인 정보는 저장해 두면 됨).</p>
+    <label class="opt"><input type="checkbox" id="af-on" ${af.on ? 'checked' : ''}><span><b>🔗 다른 직원이 근무를 마치면 이어서 근무</b>
+      <small>고른 직원이 <b>모두</b> 근무를 완료하면 이 업무 묶음을 지시합니다. 켠 뒤에 끝난 근무부터 셉니다.</small></span></label>
+    <div id="af-box" class="af-list" ${af.on ? '' : 'hidden'}>${others.map((x) => `<label class="ed-chk"><input type="checkbox" value="${esc(x.id)}" ${(af.staff || []).includes(x.id) ? 'checked' : ''}>${x.avatar} ${esc(x.name)}</label>`).join('') || '<span class="hint">다른 직원이 없습니다</span>'}
+      <p class="hint">예: 정리 담당은 1·2·3을 모두 고르세요. 1·2·3은 각자 예약 시각만 정하면 동시에 근무하고, 셋 다 끝나면 정리 담당이 시작합니다 (Excel·로그인이 필요한 같은 사이트는 차례로).</p></div>
     <div class="actions"><span class="spacer"></span><button class="primary" id="sc-save">저장</button></div>`);
+  $('#af-on').onchange = (e) => { $('#af-box').hidden = !e.target.checked; };
   $('#sc-kind').onchange = (e) => { $('#sc-week').hidden = e.target.value !== 'weekly'; $('#sc-day-box').hidden = e.target.value !== 'monthly'; };
   $('#sc-save').onclick = async () => {
     const schedule = { on: $('#sc-on').checked, kind: $('#sc-kind').value, time: $('#sc-time').value,
       days: $$('#sc-week input:checked').map((c) => +c.value), day: +$('#sc-day').value };
     try {
       await api(`/api/staff/${s.id}/duties/${encodeURIComponent(did)}/schedule`, { method: 'PUT', body: { schedule } });
+      const after = { on: $('#af-on').checked, staff: $$('#af-box input:checked').map((c) => c.value) };
+      await api(`/api/staff/${s.id}/duties/${encodeURIComponent(did)}/after`, { method: 'PUT', body: { after } });
       closeStaffModal();
-      toast(schedule.on ? `예약했습니다: ${scheduleText(schedule)}` : '예약 근무를 껐습니다', 'ok');
+      const names = after.staff.map((id) => (others.find((x) => x.id === id) || {}).name).filter(Boolean).join('·');
+      toast([schedule.on ? `예약: ${scheduleText(schedule)}` : '', after.on ? `🔗 ${names} 근무가 끝나면 이어서` : ''].filter(Boolean).join(' / ') || '자동 근무를 껐습니다', 'ok');
       loadStaff();
     } catch (e) { toast(e.message, 'bad'); }
   };
@@ -2440,8 +3113,7 @@ function openTalkAssign(s, keepText = '') {
   openStaffModal(`💬 ${s.avatar} ${s.name}에게 말로 지시`, `
     <p class="hint">맡은 업무: ${s.duties.map((d) => `<b>${esc(d.name)}</b>`).join(', ')}</p>
     <label>무슨 일을 시킬까요?<textarea id="ta-text" rows="3" placeholder="예: ${esc(ex)}">${esc(keepText)}</textarea></label>
-    <p class="sm-note">AI가 어느 업무 묶음인지 고르고, 말씀하신 값(날짜·파일 등)만 채워서 <b>지시 창에 미리 넣어 드립니다</b>. 확인하고 고친 뒤 결재를 올리세요.
-      비밀번호는 AI가 채우지 않습니다.</p>
+    <p class="sm-note">AI가 지시 창을 미리 채워 드립니다. 확인 후 결재를 올리세요.</p>
     <div class="actions"><span class="spacer"></span><button class="primary" id="ta-go" ${state.hasKey ? '' : 'disabled'}>🤖 AI가 정리하기</button></div>`);
   $('#ta-text').focus();
   $('#ta-text').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#ta-go').click(); };
@@ -2527,6 +3199,64 @@ async function openAssign(s, did, prefill = null) {
   };
 }
 
+// AI 글(마크다운 일부: 제목·굵게·목록·구분선)을 안전하게 HTML로 — 먼저 esc 하고 나서 꾸밈만 붙인다
+function mdLite(text) {
+  const inl = (x) => esc(x).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  const out = [];
+  let list = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  const open = (t) => { if (list !== t) { close(); out.push(`<${t}>`); list = t; } };
+  for (const raw of String(text || '').split('\n')) {
+    const l = raw.replace(/\s+$/, '');
+    let m;
+    if (!l.trim()) { close(); continue; }
+    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { close(); out.push(`<div class="md-h md-h${Math.min(m[1].length, 4)}">${inl(m[2])}</div>`); continue; }
+    if (/^\s*([-*_])\1{2,}\s*$/.test(l)) { close(); out.push('<hr>'); continue; }
+    if ((m = l.match(/^(\s*)[*-]\s+(.*)$/))) { open('ul'); out.push(`<li${m[1].length >= 2 ? ' class="sub"' : ''}>${inl(m[2])}</li>`); continue; }
+    if ((m = l.match(/^\s*(\d+)[.)]\s+(.*)$/))) { open('ol'); out.push(`<li value="${m[1]}">${inl(m[2])}</li>`); continue; }
+    close(); out.push(`<p>${inl(l)}</p>`);
+  }
+  close();
+  return out.join('');
+}
+
+// 🔍 근무 결과의 AI 글 크게 보기
+function openAiTexts(s, h) {
+  const list = h?.ai_texts || [];
+  if (!list.length) { toast('이 근무에는 AI가 쓴 글이 없습니다', 'info'); return; }
+  openStaffModal(`🤖 ${s.avatar} ${s.name} · ${h.duty || ''} (${h.at.replace('T', ' ').slice(5, 16)})`,
+    list.map((a) => `<div class="ai-full"><div class="sc-ai-head">🤖 <b>${esc(a.name)}</b> <small>AI 작성 · 앞 단계 결과의 숫자만 근거, 추측은 (추정)</small></div>
+      <div class="md">${mdLite(a.text)}</div></div>`).join('')
+    + `${(h.files || []).length ? `<p class="sc-files">📎 ${h.files.map(relFile).join(', ')}</p>` : ''}
+    <div class="actions"><button class="ghost sm" id="ai-copy">📋 글 복사</button><span class="spacer"></span></div>`);
+  $('#ai-copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(list.map((a) => a.text).join('\n\n')); toast('AI 글을 복사했습니다', 'ok'); }
+    catch (e) { toast('복사하지 못했습니다', 'bad'); }
+  };
+}
+
+// ---------------- ✏ 이름 바꾸기: 직원 이름 + 업무 묶음 이름 (단계는 그대로 → 다시 결재 받지 않음)
+function openStaffRename(s) {
+  openStaffModal(`✏️ ${s.avatar} ${s.name} 이름 바꾸기`, `
+    <label>직원 이름<input id="rn-name" maxlength="20" value="${esc(s.name)}"></label>
+    ${s.duties.length ? `<div class="vlabel">업무 묶음 이름</div>${s.duties.map((d) =>
+      `<label class="rn-duty"><input data-did="${esc(d.id)}" maxlength="40" value="${esc(d.name)}"></label>`).join('')}` : ''}
+    <p class="hint">이름만 바뀝니다. 업무 단계·검증·예약·기록은 그대로이고, 다른 직원의 '결과 받기'·'이어서 근무' 연결도 유지됩니다.</p>
+    <div class="actions"><span class="spacer"></span><button class="primary" id="rn-save">저장</button></div>`);
+  const inp = $('#rn-name'); inp.focus(); inp.select();
+  const save = async () => {
+    const name = inp.value.trim();
+    if (!name) { toast('직원 이름을 넣어 주세요', 'bad'); inp.focus(); return; }
+    const duty_names = Object.fromEntries($$('#sm-body .rn-duty input').map((x) => [x.dataset.did, x.value.trim()]).filter(([, v]) => v));
+    try {
+      await api(`/api/staff/${s.id}/settings`, { body: { name, duty_names } });
+      closeStaffModal(); toast(`이름을 바꿨습니다: ${name}`, 'ok'); loadStaff();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  $('#rn-save').onclick = save;
+  $$('#sm-body input').forEach((x) => (x.onkeydown = (e) => { if (e.key === 'Enter') save(); }));
+}
+
 // ---------------- ⚙ 설정: 이름·얼굴·결재 방식 + 담당 업무 묶음 관리 + 해고
 function openStaffSettings(s) {
   openStaffModal(`⚙ ${s.avatar} ${s.name} 설정`, `
@@ -2607,7 +3337,7 @@ async function openStaffHistory(s, view = 'log', dutyFilter = '') {
       <p>${esc(h.summary)}</p>
       ${(h.steps || []).length ? `<ul class="sc-steps">${h.steps.map((x) => `<li>${x.status === 'done' ? '✅' : '❌'} ${STEP_ICON[x.type] || ''} ${esc(x.name)} <small>${esc(x.message || '')}</small></li>`).join('')}</ul>` : ''}
       ${Object.keys(h.values || {}).length ? `<p class="sh-vals">${Object.entries(h.values).map(([k, v]) => `${esc(k)}: <b>${esc(v)}</b>`).join(' · ')}</p>` : ''}
-      ${(h.ai_texts || []).map((a) => `<details class="sc-ai"><summary>🤖 ${esc(a.name)} (AI 작성)</summary><div>${esc(a.text).replace(/\n/g, '<br>')}</div></details>`).join('')}
+      ${(h.ai_texts || []).map((a) => `<details class="sc-ai" open><summary>🤖 ${esc(a.name)} (AI 작성)</summary><div class="md">${mdLite(a.text)}</div></details>`).join('')}
       ${(h.files || []).length ? `<p class="sc-files">📎 ${h.files.map(relFile).join(', ')}</p>` : ''}
       ${h.downloads?.length ? `<p class="sc-files">📎 ${h.downloads.map((x) => runFile(h.run, x)).join(', ')}</p>` : ''}</li>`).join('')}</ul>`
     : '<p class="hint">아직 업무 기록이 없습니다.</p>');
@@ -2683,7 +3413,9 @@ function openDutyEditor({ hire = null, staff: s = null, duty = null, restore = n
       const v = (k) => $(`[data-k="${k}"]`, box);
       st.name = v('name')?.value || st.name;
       if (st.type === 'run') {
-        st.macro = v('macro')?.value; st.input_from = v('input_from')?.value || undefined;
+        // 매크로 목록이 오기 전에는 선택 칸이 비어 있다 → 그때 읽으면 고른 업무가 지워지므로 건너뜀
+        if (ed.macros) st.macro = v('macro')?.value || st.macro;
+        st.input_from = v('input_from')?.value || undefined;
         const m = (ed.macros || []).find((x) => x.id === st.macro);   // 이름을 안 바꿨으면 고른 업무 이름으로
         if (m && /^개별 업무 실행( \d+)?$/.test(st.name)) st.name = (m.name || m.id).slice(0, 40);
       }
@@ -2699,6 +3431,11 @@ function openDutyEditor({ hire = null, staff: s = null, duty = null, restore = n
       }
       if (st.type === 'ai') { st.instruction = v('instruction')?.value || ''; st.inputs = $$('[data-k="inputs"]:checked', box).map((c) => c.value); }
       if (st.type === 'approve') st.message = v('message')?.value || '';
+      if (st.type === 'recv') {
+        st.staff = v('staff')?.value || ''; st.duty = v('duty')?.value || ''; st.fresh = v('fresh')?.checked === false ? 'any' : 'today';
+        const o = state.staff.list.find((x) => x.id === st.staff);   // 이름을 안 바꿨으면 고른 직원 이름으로
+        if (o && /^다른 직원 결과 받기( \d+)?$/.test(st.name)) st.name = `${o.name} 결과`.slice(0, 40);
+      }
       if (st.type === 'output') { st.kind = v('kind')?.value || 'excel'; st.include = $$('[data-k="include"]:checked', box).map((c) => c.value); }
     });
   }
@@ -2749,6 +3486,17 @@ function openDutyEditor({ hire = null, staff: s = null, duty = null, restore = n
         <div class="vlabel">AI에게 보여 줄 앞 단계 결과</div><div>${checks('inputs', i, st.inputs || prior(i).map((p) => p.id))}</div>
         <p class="hint">AI는 앞 단계 결과의 숫자만 근거로 쓰고, 추측은 (추정)으로 표시합니다. 결과에는 'AI 작성'이 붙습니다.</p>`;
     }
+    if (st.type === 'recv') {   // 📥 다른 직원의 최근 근무 결과(표·파일·AI 글)를 받는다
+      const others = state.staff.list.filter((x) => !s || x.id !== s.id);
+      const o = others.find((x) => x.id === st.staff);
+      return `<div class="form-grid"><label>결과를 받을 직원<select data-k="staff"><option value="">— 고르기 —</option>${others.map((x) =>
+          `<option value="${esc(x.id)}" ${x.id === st.staff ? 'selected' : ''}>${x.avatar} ${esc(x.name)}</option>`).join('')}</select></label>
+        <label>업무 묶음<select data-k="duty"><option value="">아무 업무든 가장 최근 것</option>${(o?.duties || []).map((d) =>
+          `<option value="${esc(d.id)}" ${d.id === st.duty ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label></div>
+        <label class="check"><input type="checkbox" data-k="fresh" ${st.fresh === 'any' ? '' : 'checked'}> 오늘 근무 결과만 받기 (없으면 이 단계에서 멈춤 — 지난 결과로 AI를 돌리지 않게)</label>
+        <p class="hint">그 직원이 마지막으로 마친 근무의 표·파일·AI 글을 그대로 가져옵니다. 그 직원의 업무를 다시 돌리지 않습니다.
+          그 직원이 아직 근무 중(결재·순서 대기 포함)이면 끝날 때까지 기다렸다가 받습니다 (최대 60분).</p>`;
+    }
     if (st.type === 'approve') return `<label>팀장님께 물을 말<input data-k="message" value="${esc(st.message || '여기까지 결과를 확인하고 계속할까요?')}"></label>`;
     if (st.type === 'output') {
       return `<label>결과물 형태<select data-k="kind">${opt([['excel', '엑셀 (표마다 시트 + AI 글 시트)'], ['pdf', 'PDF 보고서'], ['both', '엑셀 + PDF']], st.kind || 'excel')}</select></label>
@@ -2775,7 +3523,7 @@ function openDutyEditor({ hire = null, staff: s = null, duty = null, restore = n
           <div class="ed-body">${stepBody(st, i)}</div>
         </div>`).join('') || '<p class="hint">아래 버튼으로 단계를 추가하세요. 보통 ▶ 개별 업무 여러 개 → 🧮 계산·합치기 → 🤖 AI에게 시키기 → 📦 결과물 순서입니다.</p>'}</div>
       <div class="ed-add">${Object.keys(STEP_ICON).map((t) => `<button class="ghost sm" data-add="${t}">＋ ${STEP_ICON[t]} ${STEP_LABEL[t]}</button>`).join('')}</div>
-      <p class="sm-note">단계는 위에서부터 차례로 실행되고, 각 단계는 앞 단계의 결과(표·파일·글)를 쓸 수 있습니다. 처음 맡기는 업무 묶음은 첫 근무 때 팀장 결재를 받습니다.</p>
+      <p class="ed-err" id="ed-err" hidden></p>
       <div class="actions">${hire ? '<button class="ghost" id="ed-back">← 고용 정보로</button>' : ''}<span class="spacer"></span><button class="primary" id="ed-save">${hire ? '＋ 이 업무 묶음으로 고용' : '저장'}</button></div>`);
     $$('#sm-body [data-add]').forEach((b) => (b.onclick = () => {
       sync();
@@ -2788,7 +3536,7 @@ function openDutyEditor({ hire = null, staff: s = null, duty = null, restore = n
       const i = +box.dataset.i;
       $$('[data-mv]', box).forEach((b) => (b.onclick = () => { sync(); const j = i + +b.dataset.mv; [ed.steps[i], ed.steps[j]] = [ed.steps[j], ed.steps[i]]; draw(); }));
       $('[data-del]', box).onclick = () => { sync(); ed.steps.splice(i, 1); draw(); };
-      $$('[data-k="macro"], [data-k="tpl"]', box).forEach((el) => (el.onchange = () => { sync(); draw(); }));
+      $$('[data-k="macro"], [data-k="tpl"], [data-k="staff"]', box).forEach((el) => (el.onchange = () => { sync(); draw(); }));
     });
     if ($('#ed-back')) $('#ed-back').onclick = () => openHire();
     bindGoTabs($('#sm-body'));
@@ -2819,7 +3567,10 @@ function openDutyEditor({ hire = null, staff: s = null, duty = null, restore = n
       sync();
       if (ed.steps.some((x) => x.planError)) { toast('계산 계획(JSON) 모양이 잘못되었습니다', 'bad'); ed.steps.forEach((x) => delete x.planError); return; }
       const body = { duty: { name: ed.name, steps: ed.steps } };
-      e.currentTarget.classList.add('loading');
+      const btn = e.currentTarget;   // await 뒤에는 e.currentTarget이 비므로 미리 잡아 둔다
+      const err$ = $('#ed-err');
+      err$.hidden = true; $$('#sm-body .ed-step.bad').forEach((x) => x.classList.remove('bad'));
+      btn.classList.add('loading'); btn.disabled = true;
       try {
         if (hire) {
           const r = await api('/api/staff', { body: { ...hire, ...body } });
@@ -2832,8 +3583,15 @@ function openDutyEditor({ hire = null, staff: s = null, duty = null, restore = n
           toast(`${s.name}에게 업무 묶음 '${ed.name}'을(를) 맡겼습니다`, 'ok');
         }
         closeStaffModal(); showTab('staff'); loadStaff();
-      } catch (err) { toast(err.message, 'bad'); }
-      e.currentTarget?.classList.remove('loading');
+      } catch (err) {
+        // 저장이 안 된 까닭을 단추 옆에 남기고, 문제 단계(“N번째 단계”)를 빨갛게 표시
+        toast(err.message, 'bad');
+        err$.textContent = `⚠ 저장하지 못했습니다: ${err.message}`; err$.hidden = false;
+        const n = Number((err.message.match(/(\d+)번째 단계/) || [])[1]);
+        const bad = n ? $(`#sm-body .ed-step[data-i="${n - 1}"]`) : null;
+        if (bad) { bad.classList.add('bad'); bad.scrollIntoView({ block: 'center' }); }
+      }
+      btn.classList.remove('loading'); btn.disabled = false;
     };
   }
   draw();

@@ -38,6 +38,14 @@ def has_login_profile(url: str) -> bool:
     return (d / ".logged_in").exists()
 
 
+def needs_profile(macro: dict) -> bool:
+    """AI가 만든 웹 업무가 사이트 저장 공간(로그인 기억)을 써야 하는지.
+    로그인 단계가 있거나 그 사이트에 로그인 창으로 로그인해 둔 경우만 — 저장 공간은 한 번에 한 근무만 쓸 수 있어 차례를 지킨다.
+    공개 화면만 읽는 업무는 따로 브라우저를 열어 같은 사이트라도 동시에 근무할 수 있다."""
+    url = macro.get("start_url") or (macro.get("steps") or [{}])[0].get("value", "")
+    return any(s.get("login_domain") for s in macro.get("steps") or []) or has_login_profile(url)
+
+
 # ------------------------------------------------------------------ B. Windows 자격 증명 관리자
 
 def _target(domain: str) -> str:

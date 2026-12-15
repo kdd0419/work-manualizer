@@ -5,9 +5,6 @@
 - 코드가 초안을 검사·보정한다 (없는 매크로 id, 뒤 단계 참조, 모르는 계산 도구는 고치거나 빼고 notes에 적음)
 - 저장하지 않는다. 화면의 🧩 조립 편집기에 채워 팀장이 고친 뒤 저장한다.
 """
-import json
-from pathlib import Path
-
 from .common import MACROS_DIR, fill_prompt, load_prompt, read_json
 from .josa import fix_josa
 from .llm_client import generate_json, last_model

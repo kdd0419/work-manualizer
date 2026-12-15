@@ -149,6 +149,121 @@ def items(q: str = "") -> dict:
             "unassigned": unassigned, "items": [{**i, "dept": i["dept"] if i["dept"] in lib["departments"] else ""} for i in out]}
 
 
+# ------------------------------------------------------------------ 지우기 (보관함으로 옮김 · 되돌리기)
+# 바로 지우지 않고 trash/<시각>/ 로 옮긴다. 마지막으로 지운 것은 [↶ 되돌리기]로 제자리에 돌려놓는다.
+# mode "manual": 매뉴얼 글(manuals/<id>.md)만 — 녹화·매크로는 남아 ③ 매뉴얼에서 다시 만들 수 있다
+# mode "all":    녹화 폴더·매뉴얼·매크로·실행 결과까지 — AI 직원·업무 연결이 쓰는 매크로면 막는다
+
+TRASH_DIR = ROOT / "trash"
+LAST_DELETE = TRASH_DIR / "_last_delete.json"
+
+
+def _users_of(rid: str) -> list[str]:
+    """이 녹화의 매크로를 쓰는 AI 직원·업무 연결 이름."""
+    out = []
+    for folder, kind in ((ROOT / "staff", "AI 직원"), (ROOT / "chains", "업무 연결")):
+        if not folder.exists():
+            continue
+        for f in folder.glob("*.json"):
+            try:
+                text = f.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            if f'"{rid}"' in text or f"{rid}.json" in text:
+                try:
+                    name = json.loads(text).get("name") or f.stem
+                except Exception:
+                    name = f.stem
+                out.append(f"{kind} '{name}'")
+    return out
+
+
+def delete_items(rids: list[str], mode: str = "manual") -> dict:
+    """매뉴얼(또는 녹화 통째)을 보관함으로 옮긴다. 돌려주는 값: {"count", "names"}."""
+    if mode not in ("manual", "all"):
+        raise LibraryError("지우는 방식을 알 수 없습니다.")
+    rids = [r for r in dict.fromkeys(rids) if r]
+    if not rids:
+        raise LibraryError("지울 매뉴얼을 고르세요.")
+    names = {}
+    for rid in rids:
+        d = _check_rid(rid)
+        names[rid] = read_json(d / "events.json").get("name", "") or rid
+        if mode == "all":
+            users = _users_of(rid)
+            if users:
+                from analyzer.josa import fix_josa
+                raise LibraryError(fix_josa(f"'{names[rid]}'의 매크로를 {', '.join(users)}이(가) 쓰고 있어 녹화까지 삭제할 수 없습니다. "
+                                            "먼저 그 업무에서 빼거나, '매뉴얼만 삭제'를 고르세요."))
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    box = TRASH_DIR / stamp
+    n = 1
+    while box.exists():
+        box, n = TRASH_DIR / f"{stamp}_{n}", n + 1
+    lib = load()
+    moved, depts = [], {}
+    for rid in rids:
+        srcs = [MANUALS_DIR / f"{rid}.md"]
+        if mode == "all":
+            srcs += [RECORDINGS_DIR / rid, MACROS_DIR / f"{rid}.json"]
+            runs = ROOT / "runs"
+            if runs.exists():
+                srcs += [p for p in runs.glob(f"{rid}_*")   # 실행 결과 폴더: <id>_<날짜_시각>만 (이름이 비슷한 다른 녹화 제외)
+                         if p.is_dir() and re.fullmatch(r"\d{8}_\d{6}", p.name[len(rid) + 1:])]
+            if rid in lib["assign"]:
+                depts[rid] = lib["assign"].pop(rid)
+        for src in srcs:
+            if not src.exists():
+                continue
+            dst = box / src.relative_to(ROOT)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src.rename(dst)
+            moved.append([str(src.relative_to(ROOT)), str(dst.relative_to(ROOT))])
+    if depts:
+        save(lib)
+    TRASH_DIR.mkdir(exist_ok=True)
+    LAST_DELETE.write_text(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M"), "mode": mode, "names": list(names.values()),
+                                       "moved": moved, "depts": depts}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"count": len(rids), "names": list(names.values())}
+
+
+def last_delete() -> dict | None:
+    """마지막으로 지운 것 (되돌리기 단추용)."""
+    if not LAST_DELETE.exists():
+        return None
+    try:
+        d = json.loads(LAST_DELETE.read_text(encoding="utf-8"))
+        return {"at": d.get("at", ""), "mode": d.get("mode", ""), "names": d.get("names", [])}
+    except Exception:
+        return None
+
+
+def undo_delete() -> dict:
+    """마지막으로 지운 것을 제자리로 돌려놓는다 (그 사이 같은 이름이 새로 생겼으면 그것은 건너뜀)."""
+    if not LAST_DELETE.exists():
+        raise LibraryError("되돌릴 삭제가 없습니다.")
+    d = json.loads(LAST_DELETE.read_text(encoding="utf-8"))
+    back, skipped = 0, []
+    for src, dst in d.get("moved", []):
+        s, t = ROOT / src, ROOT / dst
+        if not t.exists():
+            continue
+        if s.exists():
+            skipped.append(src)
+            continue
+        s.parent.mkdir(parents=True, exist_ok=True)
+        t.rename(s)
+        back += 1
+    if d.get("depts"):
+        lib = load()
+        for rid, dept in d["depts"].items():
+            if dept in lib["departments"]:
+                lib["assign"][rid] = dept
+        save(lib)
+    LAST_DELETE.unlink(missing_ok=True)
+    return {"restored": back, "skipped": skipped, "names": d.get("names", [])}
+
+
 # ------------------------------------------------------------------ 이름 바꾸기
 
 def rename_recording(rid: str, new: str) -> str:

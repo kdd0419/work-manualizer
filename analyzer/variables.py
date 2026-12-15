@@ -36,7 +36,8 @@ def _is_file(step: dict) -> bool:
 
 
 def _is_password(step: dict) -> bool:
-    return step.get("locator", {}).get("input_type") == "password" or step.get("value") == "***"
+    return step.get("locator", {}).get("input_type") == "password" or step.get("value") == "***" \
+        or bool(step.get("window", {}).get("password"))
 
 
 def _is_login_page(step: dict) -> bool:
@@ -56,6 +57,8 @@ def _rule_based(steps: list[dict], recorded_on: date) -> dict:
             continue
         if _is_password(s):
             rule, desc = "직접 입력", "로그인 비밀번호"
+        elif s.get("window") is not None and s["value"] == "":
+            rule, desc = "직접 입력", f"{s['target']} 값 (녹화 때 값을 저장하지 않아 실행할 때 입력)"
         elif _is_login_page(s):
             fixed.append({"step": s["step"], "value": s["value"], "reason": "로그인 아이디는 실행자가 같으면 바뀌지 않음"})
             continue
@@ -143,7 +146,8 @@ def build_macro(data: dict, var_info: dict) -> dict:
     for s in data["steps"]:
         m = {k: s[k] for k in ("step", "action", "target", "value", "description", "changes_data",
                                "locator", "page_url") if k in s}
-        for k in ("option_value", "download_filename", "excel"):
+        m["uid"], m["rec_step"] = f"s{s['step']}", s["step"]   # 순서를 바꿔도 변하지 않는 단계 표시 · 녹화 단계(사진) 번호
+        for k in ("option_value", "download_filename", "excel", "window", "click_at", "checked"):
             if k in s:
                 m[k] = s[k]
         v = step_var.get(s["step"])
@@ -160,8 +164,6 @@ def make_macro(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
     if not steps_path.exists():
         raise FileNotFoundError("steps.json이 없습니다. 먼저 analyzer.interpret를 실행하세요.")
     data = read_json(steps_path)
-    if data.get("kind") == "window":
-        raise ValueError("창 녹화(PC 프로그램)는 화면 위치 기준이라 자동 실행 매크로를 만들 수 없습니다. 매뉴얼만 만드세요.")
     events = read_json(rec_dir / "events.json")
     recorded_on = date.fromisoformat(events["started_at"][:10])
     steps = data["steps"]
@@ -186,6 +188,8 @@ def make_macro(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
         "fixed": var_info["fixed"],
         "steps": build_macro(data, var_info),
     }
+    if data.get("kind") == "window":   # 창 녹화 매크로: 실행할 때 찾을 프로그램·창
+        macro.update(app=data.get("app", ""), window_title=data.get("window_title", ""))
     path = write_json(MACROS_DIR / f"{data['recording_id']}.json", macro)
     for v in macro["variables"]:
         example = apply_rule(v["default_rule"], v["recorded_value"])

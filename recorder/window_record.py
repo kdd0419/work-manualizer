@@ -21,6 +21,7 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import sys
 import time
 from ctypes import wintypes
@@ -60,6 +61,20 @@ TYPE_KO = {
 GENERIC = {"PaneControl", "WindowControl", "GroupControl", "CustomControl", "TextControl", "ImageControl"}
 EDITABLE = {"EditControl", "DocumentControl", "ComboBoxControl"}
 SKIP = {"TitleBarControl", "ScrollBarControl", "ThumbControl"}   # 창 옮기기·스크롤은 업무 단계가 아님
+CLICKY = {"ButtonControl", "SplitButtonControl", "MenuItemControl", "TabItemControl", "ListItemControl", "TreeItemControl",
+          "HyperlinkControl", "CheckBoxControl", "RadioButtonControl", "DataItemControl"}
+BROWSERS = {"msedge.exe", "chrome.exe", "whale.exe", "firefox.exe", "iexplore.exe", "opera.exe", "brave.exe"}
+
+
+def _screen_scale(hwnd: int) -> float:
+    """그 창이 있는 화면의 배율 (100% = 1.0, 150% = 1.5)."""
+    try:
+        mon = user32.MonitorFromWindow(wintypes.HWND(hwnd), 2)   # MONITOR_DEFAULTTONEAREST
+        x, y = ctypes.c_uint(), ctypes.c_uint()
+        ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(x), ctypes.byref(y))
+        return x.value / 96 if x.value else 1.0
+    except Exception:
+        return 1.0
 
 
 # ------------------------------------------------------------------ 창 정보
@@ -123,7 +138,7 @@ def list_windows() -> list[dict]:
             if user32.GetWindowLongW(h, -20) & 0x80:   # WS_EX_TOOLWINDOW
                 return True
             title = title_of(h).strip()
-            if not title or title == "Program Manager" or OWN_TITLE in title:
+            if not title or title == "Program Manager" or OWN_TITLE in title or "냥비서" in title:
                 return True
             pid = pid_of(h)
             if pid in own:
@@ -185,6 +200,27 @@ def describe(ctrl) -> tuple[dict, object, list[str]]:
     return pick[0], pick[1], list(reversed(path))
 
 
+OMNIBOX_NAME = re.compile(r"주소.*검색|검색.*주소|address and search|address bar|주소창", re.I)
+
+
+def find_omnibox(root: int):
+    """브라우저 창의 주소창(입력 칸)을 접근성으로 찾는다 (엣지·크롬: 클래스 OmniboxViewViews). 못 찾으면 None."""
+    try:
+        auto = _auto()
+        t0 = time.monotonic()
+        for c, _ in auto.WalkControl(auto.ControlFromHandle(root), maxDepth=16):
+            if time.monotonic() - t0 > 0.6:
+                break
+            try:
+                if c.ControlTypeName == "EditControl" and ("Omnibox" in (c.ClassName or "") or OMNIBOX_NAME.search(c.Name or "")):
+                    return c
+            except Exception:
+                continue
+    except Exception:
+        return None
+    return None
+
+
 def read_value(c) -> str | None:
     """입력 칸의 지금 값 (읽을 수 없으면 None)."""
     try:
@@ -216,8 +252,10 @@ ACTION_KO = {"click": "클릭", "double_click": "더블클릭", "right_click": "
 
 
 class WindowRecorder:
-    def __init__(self, hwnd: int, out_dir: Path, keep_values: bool = False, log: Callable[[str], None] = print):
+    def __init__(self, hwnd: int, out_dir: Path, keep_values: bool = False, log: Callable[[str], None] = print,
+                 mask: bool = True):
         set_dpi_aware()
+        self.mask, self.masked = mask, 0   # 🔒 사진 속 개인정보 자동 가리기 · 가린 곳 수
         self.hwnd, self.pid = hwnd, pid_of(hwnd)
         self.app = exe_of(self.pid)
         self.title = title_of(hwnd)
@@ -234,9 +272,22 @@ class WindowRecorder:
 
     def shot(self, root: int, point: tuple[int, int] | None = None) -> str:
         """그 창만 캡처해 저장 (point가 있으면 빨간 원). 실패하면 ''."""
-        img = grab_window(root) or (grab_window(self.hwnd) if root != self.hwnd else None)
+        # 창 녹화는 '다른 창은 찍지 않음' 약속이 있어, 화면 복사 예비 방법은 그 창이 맨 앞일 때만 쓴다
+        fg = user32.GetForegroundWindow()
+        front = bool(fg) and user32.GetAncestor(fg, GA_ROOT) == root
+        img = grab_window(root, allow_screen=front) or (grab_window(self.hwnd, allow_screen=False) if root != self.hwnd else None)
         if img is None:
             return ""
+        if self.mask:   # 🔒 개인정보 입력 칸·글자 위치를 접근성으로 찾아 검게 칠함 (빨간 원보다 먼저)
+            try:
+                from recorder import privacy
+                l0, t0, _, _ = rect_of(root)
+                boxes = privacy.window_boxes(root, l0, t0, dpi_scale(root))
+                if boxes:
+                    privacy.black_boxes(img, boxes)
+                    self.masked += len(boxes)
+            except Exception:
+                pass
         if point:
             from PIL import ImageDraw
             left, top, _, _ = rect_of(root)
@@ -288,9 +339,11 @@ class WindowRecorder:
         pw = f["info"]["password"]
         now = read_value(f["ctrl"])
         # 비밀번호 칸은 Windows가 값을 숨겨 바뀐 것을 알 수 없다 → 그 칸을 눌렀으면 입력한 것으로 본다
-        if not pw and (now is None or now == f["before"]):
+        if not pw and (now is None or now == f["before"] or (f["before"] is None and not now.strip())):
             return
-        keep = self.keep_values and not pw
+        # 브라우저 주소창은 '입력한 값도 기록'을 꺼도 값을 남긴다 — 주소·검색어가 없으면 다시 실행할 수 없음
+        omni = "Omnibox" in (f["info"].get("class") or "") or bool(OMNIBOX_NAME.search(f["info"].get("name") or ""))
+        keep = (self.keep_values or (omni and self.app in BROWSERS)) and not pw
         shot = self.shot(f["root"]) if keep else f["shot"]   # 값을 저장하지 않으면 입력 뒤 화면도 새로 찍지 않음
         self.add({"type": "input", "element": f["info"], "window_title": f["window_title"], "dialog": f["root"] != self.hwnd,
                   "value": str(now)[:200] if keep and now is not None else "", "password": pw, "screenshot": shot})
@@ -326,16 +379,37 @@ class WindowRecorder:
                        "element": info, "path": path, "window_title": title_of(root), "dialog": root != self.hwnd,
                        "screenshot": shot})
         self.last_click = {"button": button, "x": x, "y": y, "t": now, "ev": ev}
+        if target is not None and info["type"] == "CheckBoxControl":
+            self.check_watch = (ev, target)   # 단추를 뗀 뒤 체크 상태를 읽는다 (누르는 순간에는 아직 안 바뀜)
         if target is not None:
             self.watch_input(target, info, root, shot)
         return ev
 
+    def read_check(self) -> None:
+        """방금 누른 체크박스의 상태(체크됨/해제)를 기록에 남긴다 — 실행 때 '바꾸기'가 아니라 '그 상태로 맞추기'."""
+        w, self.check_watch = getattr(self, "check_watch", None), None
+        if not w:
+            return
+        ev, c = w
+        try:
+            time.sleep(0.15)
+            ev["checked"] = c.GetTogglePattern().ToggleState == 1
+        except Exception:
+            pass
+
     def on_release(self, x: int, y: int) -> None:
         p, self.pending = self.pending, None
+        self.read_check()
         if not p or not p.get("ev"):
             return
-        if abs(p["x"] - x) > DRAG_PX or abs(p["y"] - y) > DRAG_PX:
+        # 고해상도 화면(배율 150%·200%)에서는 같은 손떨림도 픽셀 수가 커서 배율만큼 넉넉히 본다
+        lim = DRAG_PX * _screen_scale(p["root"])
+        dist = max(abs(p["x"] - x), abs(p["y"] - y))
+        if dist > lim:
             ev = p["ev"]
+            el = ev.get("element") or {}
+            if el.get("name") and el.get("type") in CLICKY and dist < lim * 4:
+                return   # 버튼·목록 항목을 누르다 조금 움직인 것 → 클릭 그대로
             if ev["type"] == "click":
                 left, top, _, _ = rect_of(p["root"])
                 ev.update(type="drag", to={"x": x - left, "y": y - top})
@@ -357,6 +431,24 @@ class WindowRecorder:
             except Exception:
                 pass
             return
+        if not self.focus and vk == 0x0D:
+            # 클릭 없이 바로 쳐 넣은 칸 (예: 브라우저 새 탭의 주소창은 처음부터 입력 중) — Enter 순간 그 칸의 값을 읽는다.
+            # 누른 글자를 가로채는 게 아니라 칸에 들어 있는 값을 읽는 것 (클릭한 칸과 같은 방식, 비밀번호 칸은 저장 안 함)
+            try:
+                c = _auto().GetFocusedControl()
+                info, target, _ = describe(c)
+                if target is not None and (info["type"] in ("EditControl", "ComboBoxControl") or info["password"]):
+                    self.focus = {"ctrl": target, "info": info, "before": None, "window_title": title_of(root),
+                                  "root": root, "shot": ""}
+            except Exception:
+                pass
+            if not self.focus and self.app in BROWSERS:
+                # 브라우저 주소창에 치고 Enter → 그 순간 포커스가 추천 목록에 있으면 위에서 못 잡는다 (사용자 제보:
+                # 새 탭에서 검색어를 치고 Enter → 매크로는 빈 새 탭에서 Enter만 눌러 다음 단계 링크를 못 찾음) → 주소창 값을 직접 읽는다
+                box = find_omnibox(root)
+                if box is not None:
+                    self.focus = {"ctrl": box, "info": _info(box), "before": None, "window_title": title_of(root),
+                                  "root": root, "shot": ""}
         self.flush_input()
         shot = self.shot(root)
         self.add({"type": "key", "key": STEP_KEYS[vk], "window_title": title_of(root), "dialog": root != self.hwnd,
@@ -412,10 +504,12 @@ class WindowRecorder:
 
 def record_window(hwnd: int, name: str, control: Path | None = None, keep_values: bool = False,
                   log: Callable[[str], None] = print, max_seconds: float | None = None,
-                  script: Callable[["WindowRecorder"], None] | None = None, activate: bool = True) -> Path:
+                  script: Callable[["WindowRecorder"], None] | None = None, activate: bool = True,
+                  mask: bool = True) -> Path:
     """고른 창을 녹화하고 녹화 폴더 경로를 돌려준다.
 
     script: 사람 대신 조작하는 함수 (시험용). activate=False: 창을 앞으로 가져오지 않음 (시험용).
+    mask: 🔒 사진 속 개인정보 칸·글자 자동 가리기 (기본 켬)
     """
     if not user32.IsWindow(wintypes.HWND(hwnd)):
         raise ValueError("고른 창이 없습니다. 창 목록을 새로 고친 뒤 다시 고르세요.")
@@ -423,7 +517,7 @@ def record_window(hwnd: int, name: str, control: Path | None = None, keep_values
     rec_id = f"{safe_name(name)}_{started:%Y%m%d_%H%M%S}"
     out_dir = RECORDINGS_DIR / rec_id
     (out_dir / "screenshots").mkdir(parents=True, exist_ok=True)
-    rec = WindowRecorder(hwnd, out_dir, keep_values, log)
+    rec = WindowRecorder(hwnd, out_dir, keep_values, log, mask)
     log(f"녹화 시작: {rec_id}")
     log(f"고른 창: '{rec.title}' ({rec.app or '프로그램 이름 확인 불가'})")
     log("이 창(과 같은 프로그램의 대화상자)에서 한 클릭만 기록합니다. 다른 창은 찍지 않습니다.")
@@ -449,9 +543,12 @@ def record_window(hwnd: int, name: str, control: Path | None = None, keep_values
         "started_at": started.isoformat(timespec="seconds"),
         "ended_at": datetime.now().isoformat(timespec="seconds"),
         "event_count": len(rec.events),
+        "pii_mask": mask, "pii_masked": rec.masked,
         "events": rec.events,
     }
     (out_dir / "events.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    if rec.masked:
+        log(f"🔒 사진 속 개인정보 {rec.masked}곳을 자동으로 가렸습니다")
     log(f"녹화 종료: 단계 후보 {len(rec.events)}개 → {out_dir / 'events.json'}")
     return out_dir
 
@@ -464,6 +561,7 @@ def main() -> None:
     parser.add_argument("--keep-values", action="store_true", help="입력한 값도 저장 (비밀번호 칸 제외)")
     parser.add_argument("--list", action="store_true", help="녹화할 수 있는 창 목록만 보기")
     parser.add_argument("--no-activate", action="store_true", help="고른 창을 앞으로 가져오지 않음 (시험용)")
+    parser.add_argument("--no-mask", action="store_true", help="사진 속 개인정보 자동 가리기 끄기")
     args = parser.parse_args()
     if args.list:
         for w in list_windows():
@@ -473,7 +571,7 @@ def main() -> None:
         parser.error("--hwnd와 --name이 필요합니다 (창 번호는 --list로 확인)")
     try:
         record_window(args.hwnd, args.name, Path(args.control) if args.control else None, args.keep_values,
-                      activate=not args.no_activate)
+                      activate=not args.no_activate, mask=not args.no_mask)
     except ValueError as e:
         print(f"오류: {e}")
         sys.exit(2)

@@ -1,6 +1,7 @@
 """업무 묶음 근무 (구조 변경 B): 직원이 맡은 업무 묶음의 단계를 차례로 처리하고, 결과를 다음 단계로 넘긴다.
 
 단계 종류 (steps[].type)
+  recv     📥 다른 직원 결과 받기: staff=직원 id, duty=업무 묶음 id(없으면 아무거나), fresh=today(오늘 결과만)|any
   run      ▶ 개별 업무 실행: 매크로(녹화·말로 만든 것, 웹·엑셀). input_from=앞 단계 id면 그 결과 파일을 매크로의 파일 변수에 넣음
   calc     🧮 계산·합치기: 계산 도구 상자. input=주 표를 줄 단계 id. 앞 단계들의 표는 '단계 이름'으로 쓸 수 있음 (append·join)
   ai       🤖 AI에게 시키기: instruction(자유 지시) + inputs(앞 단계들의 표·글) → 글(마크다운). 결과에 'AI 작성' 표시
@@ -22,12 +23,14 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from analyzer.josa import fix_josa
+
 from . import calc
 from .common import ROOT
 
 RUNS = ROOT / "runs"
 APPROVAL_TIMEOUT = 12 * 3600   # 결재를 최대 12시간 기다림
-STEP_KIND = {"run": "▶ 개별 업무", "calc": "🧮 계산·합치기", "ai": "🤖 AI에게 시키기", "approve": "📝 팀장 확인", "output": "📦 결과물"}
+STEP_KIND = {"recv": "📥 다른 직원 결과", "run": "▶ 개별 업무", "calc": "🧮 계산·합치기", "ai": "🤖 AI에게 시키기", "approve": "📝 팀장 확인", "output": "📦 결과물"}
 
 
 class DutyStop(Exception):
@@ -195,6 +198,141 @@ def step_ai(st: dict, results: dict, steps: list[dict], run_dir: Path, log) -> d
     return {"status": "done", "files": [rel(f)], "text": text, "tables": {}, "message": f"AI 작성 ({last_model()})"}
 
 
+RECV_BUSY = {"working": "근무 중", "asking": "근무 중(결재 대기)", "approved": "근무 시작 직전",
+             "pending": "지시 결재 대기 중", "queued": "순서 대기 중"}
+RECV_WAIT = 60 * 60   # 다른 직원 근무를 기다리는 최대 시간(초)
+RECV_POLL = 5
+
+
+def _latest_result(s: dict, did: str) -> dict | None:
+    """그 직원의 가장 최근 완료(일부 빠짐 포함) 근무 기록. did가 있으면 그 업무 묶음만.
+    첫 근무(교육) 기록은 duty_id가 비어 있다 → 고용할 때 받은 첫 업무 묶음의 결과로 본다."""
+    first = (s.get("duties") or [{}])[0].get("id", "")
+    return next((h for h in s.get("history", []) if h.get("result") in ("done", "partial") and h.get("run")
+                 and (not did or (h.get("duty_id") or first) == did)), None)
+
+
+def _staff_file(sid: str) -> dict | None:
+    sp = ROOT / "staff" / f"{sid}.json"
+    if not re.fullmatch(r"s\d{8,}", sid or "") or not sp.exists():
+        return None
+    return json.loads(sp.read_text(encoding="utf-8"))
+
+
+def _ask_server_assign(sid: str, did: str) -> str:
+    """관리 서버에 그 직원의 업무 묶음을 지금 지시해 달라고 요청 (결재 방식은 그 직원 설정대로). 결과 문장."""
+    import urllib.request
+    req = urllib.request.Request(f"http://127.0.0.1:8000/api/staff/{sid}/auto-assign",
+                                 data=json.dumps({"duty": did, "why": "📥 결과를 받을 직원이 요청"}).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read().decode("utf-8")).get("message", "")
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode("utf-8")).get("error", str(e))
+        except Exception:
+            return str(e)
+    except Exception as e:
+        return f"관리 서버에 요청하지 못했습니다 ({e.__class__.__name__})"
+
+
+def prepare_recv(steps: list[dict], run_dir: Path, log) -> None:
+    """근무 시작 전: '오늘 결과만' 받는 단계 중 그 직원이 오늘 근무하지 않았고 지금 쉬는 중이면 한 번에 물어본다.
+    ① 그 직원들에게 지금 근무시키고 기다리기 ② 지난 결과로 받기 ③ 멈춤. (근무 중인 직원은 step_recv가 알아서 기다림)"""
+    today = datetime.now().date().isoformat()
+    miss = []
+    for st in steps:
+        if st["type"] != "recv" or st.get("fresh", "today") != "today":
+            continue
+        s = _staff_file(str(st.get("staff") or ""))
+        if not s or s.get("status") in RECV_BUSY:
+            continue
+        h = _latest_result(s, st.get("duty") or "")
+        if not h or not str(h.get("at", "")).startswith(today):
+            miss.append((st, s, h))
+    if not miss:
+        return
+    names = ", ".join(f"'{s['name']}'" for _, s, _ in miss)
+    lasts = ", ".join(f"{s['name']} {str(h.get('at', ''))[5:16].replace('T', ' ')}" if h else f"{s['name']} 없음" for _, s, h in miss)
+    n = len(miss)
+    opt_run = f"{n}명에게 지금 근무시키고 기다리기" if n > 1 else "그 직원에게 지금 근무시키고 기다리기"
+    opt_old = "지난 결과로 받기"
+    opts = [opt_run] + ([opt_old] if all(h for _, _, h in miss) else []) + ["멈춤"]
+    ch = ask_leader(run_dir, {"id": miss[0][0]["id"], "name": "결과 받기 준비"},
+                    f"{names} 직원의 오늘 근무 결과가 없습니다 (마지막 결과: {lasts}). 어떻게 할까요?", opts,
+                    "· 지금 근무시키기: 그 직원들이 지금 근무하고(결재 방식은 각 직원 설정대로), 끝나면 결과를 받아 이어서 합니다.\n"
+                    "· 지난 결과로 받기: 이번만 마지막 결과를 그대로 씁니다.", log)
+    if ch == "멈춤":
+        raise DutyStop(f"{names} 직원의 오늘 근무 결과가 없어 팀장님이 멈추라고 했습니다.")
+    if ch == opt_old:
+        for st, _, _ in miss:
+            st["fresh"] = "any"   # 이번 근무에서만 (저장된 업무 묶음은 그대로)
+        log("   ↪ 이번에는 지난 결과로 받습니다")
+        return
+    asked = set()
+    for st, s, _ in miss:
+        key = (s["id"], st.get("duty") or "")
+        if key in asked:
+            continue
+        asked.add(key)
+        msg = _ask_server_assign(s["id"], st.get("duty") or "")
+        log(f"   ▶ '{s['name']}' 직원에게 근무 지시: {msg}")
+
+
+def step_recv(st: dict, log) -> dict:
+    """📥 다른 직원 결과 받기: 그 직원의 최근 완료 근무 결과(표·파일·AI 글)를 가져온다. 매크로를 다시 돌리지 않음."""
+    sid = str(st.get("staff") or "")
+    sp = ROOT / "staff" / f"{sid}.json"
+    if not re.fullmatch(r"s\d{8,}", sid) or not sp.exists():
+        raise ValueError("결과를 받을 직원이 없습니다 (해고했거나 고르지 않음).")
+    s = json.loads(sp.read_text(encoding="utf-8"))
+    # 그 직원이 아직 근무 중(결재 대기·순서 대기 포함)이면 끝날 때까지 기다린다 — 끝나기 전 결과를 받지 않게
+    waited, t0 = False, time.time()
+    while s.get("status") in RECV_BUSY:
+        if time.time() - t0 > RECV_WAIT:
+            raise ValueError(f"'{s['name']}' 직원이 {RECV_WAIT // 60}분이 지나도 근무를 마치지 않아 기다리기를 멈췄습니다 "
+                             f"(상태: {RECV_BUSY[s['status']]}). 그 직원 근무가 끝난 뒤 다시 지시해 주세요.")
+        if not waited:
+            log(f"   ⏳ '{s['name']}' 직원이 {RECV_BUSY[s['status']]}이라 근무가 끝나기를 기다립니다 (최대 {RECV_WAIT // 60}분)")
+            waited = True
+        time.sleep(RECV_POLL)
+        s = json.loads(sp.read_text(encoding="utf-8"))
+    if waited:
+        log(f"   ✔ '{s['name']}' 직원 근무가 끝났습니다 ({round(time.time() - t0)}초 기다림)")
+    h = _latest_result(s, st.get("duty") or "")
+    if not h:
+        raise ValueError(f"'{s['name']}' 직원의 끝난 근무 결과가 아직 없습니다.")
+    if st.get("fresh", "today") == "today" and not str(h.get("at", "")).startswith(datetime.now().date().isoformat()):
+        raise ValueError(f"'{s['name']}' 직원의 오늘 근무 결과가 없습니다 (마지막 결과 {str(h.get('at', ''))[:16].replace('T', ' ')}).")
+    rp = RUNS / h["run"] / "duty_result.json"
+    if rp.exists():
+        r = json.loads(rp.read_text(encoding="utf-8"))
+    elif (RUNS / h["run"]).is_dir() and h.get("files"):
+        # 첫 근무(교육, AI 직접 조작)는 duty_result.json이 없다 → 기록에 남은 결과 파일을 그대로 받는다
+        r = {"steps": [{"status": "done", "type": "run", "name": "첫 근무", "files": h["files"]}]}
+    else:
+        raise ValueError(f"'{s['name']}' 직원의 근무 기록 폴더({h['run']})가 없습니다.")
+    tables, files, texts = {}, [], []
+    for x in r.get("steps", []):
+        if x.get("status") != "done" or x.get("type") == "output":   # 결과물(합친 엑셀)은 같은 표가 겹쳐 빼고, 원래 표를 받는다
+            continue
+        for f in x.get("files", []):
+            if re.search(r"\.(csv|xlsx|xlsm)$", f, re.I) and (RUNS / f).exists():
+                rows = load_table(RUNS / f)
+                if rows:
+                    tables[f"{s['name']}/{Path(f).stem}"] = rows
+                    files.append(f)
+        if x.get("text"):
+            texts.append(f"[{s['name']} · {x['name']}]\n{x['text']}")
+    if not tables and not texts:
+        raise ValueError(f"'{s['name']}' 직원의 마지막 근무 결과에 표나 글이 없습니다.")
+    when = str(h.get("at", ""))[:16].replace("T", " ")
+    log(f"   📥 {s['name']} ({when}): 표 {len(tables)}개" + (f", 글 {len(texts)}개" if texts else ""))
+    return {"status": "done", "files": files, "tables": tables, "text": "\n\n".join(texts),
+            "message": f"{s['name']} 직원 {when} 결과 · 표 {len(tables)}개" + (f" · 글 {len(texts)}개" if texts else "")}
+
+
 def step_output(st: dict, results: dict, steps: list[dict], run_dir: Path, title: str, log) -> dict:
     inc = st.get("include") or [s["id"] for s in steps if s["id"] in results and s["type"] != "output"]
     picked = [(next(s for s in steps if s["id"] == sid), results[sid]) for sid in inc if sid in results]
@@ -273,11 +411,15 @@ def run_duty(duty: dict, values: dict | None = None, ask_each: bool = False, log
            "outputs": [], "started_at": datetime.now().isoformat(timespec="seconds")}
     total = len(steps)
     try:
+        steps = [dict(x) for x in steps]   # prepare_recv가 이번 근무에서만 바꿀 수 있게 복사
+        prepare_recv(steps, run_dir, log)
         for i, st in enumerate(steps, 1):
             log(f"[단계 {i}/{total}] {STEP_KIND.get(st['type'], st['type'])} · {st['name']}")
             try:
                 if st["type"] == "run":
                     r = step_run(st, results, (values or {}).get(st["id"]), run_dir, ask_each, log)
+                elif st["type"] == "recv":
+                    r = step_recv(st, log)
                 elif st["type"] == "calc":
                     r = step_calc(st, results, steps, run_dir, log)
                 elif st["type"] == "ai":
@@ -305,14 +447,15 @@ def run_duty(duty: dict, values: dict | None = None, ask_each: bool = False, log
             log(f"   → {'완료' if r['status'] == 'done' else '실패'}: {r.get('message', '')}")
             if r["status"] != "done":
                 # 사용자 결정: 개별 업무가 실패하면 멈추고 물어보기
-                ch = ask_leader(run_dir, st, f"'{st['name']}' 단계가 실패했습니다 ({r.get('message', '')[:120]}). 나머지 단계로 계속할까요?",
+                why = r.get("message", "")[:120].rstrip(". ")
+                ch = ask_leader(run_dir, st, f"'{st['name']}' 단계가 실패했습니다 — {why}. 나머지 단계로 계속할까요?",
                                 ["나머지로 계속", "멈춤"], "", log)
                 if ch != "나머지로 계속":
                     raise DutyStop(f"'{st['name']}' 단계 실패 후 팀장님이 멈추라고 했습니다.")
                 del results[st["id"]]   # 실패한 단계 결과는 다음 단계에 넘기지 않음
         failed = [s["name"] for s in out["steps"] if s["status"] != "done"]
         out["message"] = (f"{total}단계를 모두 마쳤습니다." if not failed
-                          else f"{total}단계 중 {', '.join(failed)}은(는) 빠진 채로 마쳤습니다.")
+                          else fix_josa(f"{total}단계 중 '{', '.join(failed)}'은(는) 빠진 채로 마쳤습니다."))
         if failed:
             out["status"] = "partial"
     except DutyStop as e:

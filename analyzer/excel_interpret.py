@@ -10,6 +10,7 @@ analyzer.interpret가 녹화 종류를 보고 이 모듈을 부른다.
 
 역할 분담: 동작 종류·대상·값·조건은 코드가 기록에서 정한다. AI는 단계 설명 문장만 다듬는다.
 """
+import re
 from pathlib import Path
 
 from recorder.excel_com import cond_text
@@ -89,6 +90,44 @@ def _merge_cells_events(events: list[dict]) -> list[dict]:
     return out
 
 
+# 자주 쓰는 함수의 뜻 (AI 없이도 매뉴얼에서 수식이 무엇을 하는지 알 수 있게)
+FUNC_KO = {
+    "SUM": "합계", "SUMIF": "조건 합계", "SUMIFS": "조건 합계", "AVERAGE": "평균", "AVERAGEIF": "조건 평균",
+    "COUNT": "숫자 개수", "COUNTA": "개수", "COUNTIF": "조건 개수", "COUNTIFS": "조건 개수", "COUNTBLANK": "빈 칸 개수",
+    "IF": "조건에 따라 값 고르기", "IFS": "조건별 값", "IFERROR": "오류면 다른 값", "AND": "모두 맞는지", "OR": "하나라도 맞는지",
+    "NOT": "반대", "VLOOKUP": "표에서 찾아오기", "HLOOKUP": "표에서 찾아오기", "XLOOKUP": "찾아오기",
+    "INDEX": "위치로 값 가져오기", "MATCH": "위치 찾기", "ROUND": "반올림", "ROUNDUP": "올림", "ROUNDDOWN": "내림",
+    "INT": "정수", "ABS": "절댓값", "MAX": "최댓값", "MIN": "최솟값", "TEXT": "표시 형식 바꾸기", "TODAY": "오늘 날짜",
+    "NOW": "지금 시각", "DATE": "날짜 만들기", "YEAR": "연도", "MONTH": "월", "DAY": "일", "WEEKDAY": "요일",
+    "EOMONTH": "월말 날짜", "EDATE": "몇 달 뒤 날짜", "NETWORKDAYS": "근무일 수", "DATEDIF": "기간",
+    "LEFT": "앞 글자", "RIGHT": "뒤 글자", "MID": "가운데 글자", "LEN": "글자 수", "TRIM": "공백 지우기",
+    "SUBSTITUTE": "글자 바꾸기", "CONCAT": "이어 붙이기", "CONCATENATE": "이어 붙이기", "TEXTJOIN": "이어 붙이기",
+    "SUBTOTAL": "부분합", "UNIQUE": "중복 제거", "FILTER": "조건으로 거르기", "SORT": "정렬", "VALUE": "숫자로 바꾸기",
+}
+_REF = re.compile(r"(?<![A-Za-z$'!])\$?([A-Z]{1,3})\$?(\d+)(?![\d(])")
+
+
+def _explain(formula, row: int, head: list) -> str:
+    """수식을 사람 말로: 같은 행 칸은 머리글 이름으로(=C2*D2 → 수량×단가), 함수는 뜻을 붙인다. ' (…)' 또는 ''."""
+    f = _s(formula)
+    if not f.startswith("="):
+        return ""
+    body = re.sub(r'"[^"]*"', '"…"', f[1:])   # 따옴표 안 글자는 칸 주소로 보지 않음
+    funcs = list(dict.fromkeys(re.findall(r"([A-Z][A-Z0-9.]*)\(", body.upper())))
+    if funcs:
+        return " (쓰는 함수: " + ", ".join(f"{x} {FUNC_KO[x]}" if x in FUNC_KO else x for x in funcs[:4]) + ")"
+
+    def ref(m):
+        col = 0
+        for ch in m.group(1):
+            col = col * 26 + ord(ch) - 64
+        if int(m.group(2)) == row and 0 < col <= len(head) and _s(head[col - 1]):
+            return _s(head[col - 1])
+        return m.group(0)
+    text = _REF.sub(ref, body).replace("*", "×").replace("/", "÷")
+    return f" (계산: {text})" if text != body.replace("*", "×").replace("/", "÷") or any(op in body for op in "*/+-") else ""
+
+
 def _step(ev: dict, action: str, target: str, value, description: str, excel: dict,
           variable_ok: bool = False, var_name: str = "") -> dict:
     s = {"event_seq": ev["seq"], "action": action, "target": target, "value": _s(value),
@@ -158,7 +197,7 @@ def _cells_steps(ev: dict) -> list[dict]:
             val = cs[0]["new"]
             where = {"all": "모든 행", "visible": "필터로 보이는 행",
                      "where": f"'{scope.get('header')}'이(가) '{', '.join(scope.get('values', []))}'인 행"}[scope["type"]]
-            what = f"수식 {val}" if is_formula else f"'{val}'"
+            what = f"수식 {val}{_explain(val, cs[0]['row'], head)}" if is_formula else f"'{val}'"
             ex = {**base, "op": "fill", "header": header, "scope": scope, "rec_row": cs[0]["row"],
                   "rec_count": len(cs)}
             if is_formula:
@@ -175,10 +214,15 @@ def _cells_steps(ev: dict) -> list[dict]:
                   "addr": c["addr"], "rec_row": c["row"]}
             if is_f:
                 ex.update(formula=c["new"], r1c1=c.get("r1c1", ""))
-            where = f"{ev.get('key_header')} '{key}' 행" if key not in (None, "") else f"{c['addr']} 칸"
-            steps.append(_step(ev, "값 입력", f"{where}의 {header}", c["new"],
-                               f"{where}의 '{header}' 칸에 값을 입력한다", ex,
-                               variable_ok=not is_f, var_name=header))
+            if key not in (None, ""):
+                where, cell = f"{ev.get('key_header')} '{key}' 행", f"{ev.get('key_header')}이(가) '{key}'인 행의 '{header}' 칸"
+            else:
+                where, cell = f"{c['addr']} 칸", f"{c['addr']} 칸('{header}' 열)"
+            was = f" (원래 '{_short(c['old'])}')" if _s(c["old"]) != "" else ""
+            how = (f"수식 {c['new']}{_explain(c['new'], c['row'], head)}을(를) 넣는다" if is_f
+                   else "내용을 지운다" + was if _s(c["new"]) == "" else f"'{_short(c['new'])}'을(를) 입력한다" + was)
+            steps.append(_step(ev, "수식 입력" if is_f else "값 입력", f"{where}의 {header}", c["new"],
+                               f"{cell}에 {how}", ex, variable_ok=not is_f, var_name=header))
 
     # 표 바로 아래 행 (합계 행 등)
     below = by_area.get("below", [])
@@ -240,6 +284,17 @@ def _event_steps(ev: dict, meta: dict) -> list[dict]:
                        "keys": keys, "rows": ev["deleted_rows"]})]
     if t == "cells":
         return _cells_steps(ev)
+    if t == "insert_rows":
+        out = []
+        head = ev.get("header") or []
+        for r in ev["rows"]:
+            preview = ", ".join(f"{c['header'] or c['col']}: {_short(c['formula'], 20)}" for c in r["cells"][:4])
+            out.append(_step(ev, "행 삽입", f"{r['row']}행 자리", f"{len(r['cells'])}칸",
+                             f"'{ev['sheet']}' 시트 {r['row']}행 자리에 새 행을 넣고 입력한다 ({preview}{' …' if len(r['cells']) > 4 else ''})",
+                             {"sheet": ev["sheet"], "op": "insert_rows", "row": r["row"], "header": head,
+                              "cells": [{"header": c["header"], "col": c["col"], "formula": c["formula"], "r1c1": c["r1c1"]}
+                                        for c in r["cells"]]}))
+        return out
     if t == "add_sheet":
         return [_step(ev, "시트 추가", ev["sheet"], ev["sheet"], f"'{ev['sheet']}' 시트를 새로 만든다",
                       {"op": "add_sheet", "sheet": ev["sheet"]})]

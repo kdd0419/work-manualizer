@@ -7,6 +7,9 @@
   4) 바꾼 매크로를 숨김으로 시험 실행한다 (엑셀: 녹화 때 파일, 웹: 데이터 변경 단계 직전까지)
   5) 사람이 비교 화면을 보고 '적용'을 눌러야 반영 (매크로·매뉴얼 모두 이전 버전 보관)
   다른 사이트처럼 녹화가 필요한 변경(⑥)은 적용하지 않고 대안(부분 재녹화 + 업무 연결)을 안내한다.
+  사이트 내용이 바뀐 경우(refresh, 예: "17일 상영 정보로 바꿔 줘"): 같은 경로를 숨김으로 다시 돌며 단계마다 지금 화면의
+  글자·사진을 모으고, 없어진 항목은 요청에 맞는 항목으로 맞춘 뒤, AI가 화면에 보이는 글자만 근거로 매뉴얼을 고친다.
+  단계 사진도 새로 찍은 것으로 바뀐다 (적용할 때 녹화 폴더로 복사, 예전 사진은 남김).
 
 실행: python -m analyzer.edit <녹화id> --request-file 요청.json [--values 값.json]   (요청·값 파일은 읽은 뒤 지움)
 결과: recordings/<id>/edits/<시각>.json (마지막 줄 RESULT_JSON=경로)
@@ -254,7 +257,7 @@ def _ai_propose(name: str, macro: dict, blocks: list[str], request: str) -> dict
         steps.append(d)
     view_blocks = [{"block": i, "text": "\n".join(l for l in b.splitlines() if not IMG_LINE.match(l)).strip()}
                    for i, b in enumerate(blocks)]
-    res = generate_json(fill_prompt(load_prompt("edit"), RECORDING_NAME=name,
+    res = generate_json(fill_prompt(load_prompt("edit", "v2"), RECORDING_NAME=name,
                                     KIND="엑셀" if macro.get("kind") == "excel" else "웹",
                                     HEADERS=sheet_headers(macro) or "(엑셀 아님)", STEPS=steps,
                                     BLOCKS=view_blocks or "(매뉴얼 없음)", REQUEST=request))
@@ -294,10 +297,17 @@ def propose(rid: str, request: str, values: dict | None = None, log=print) -> Pa
 
     log("AI에 변경안 요청")
     raw = _ai_propose(macro.get("name") or rid, macro, blocks, request)
-    out["feasible"] = raw.get("feasible") if raw.get("feasible") in ("yes", "needs_recording", "unclear") else "unclear"
+    out["feasible"] = raw.get("feasible") if raw.get("feasible") in ("yes", "refresh", "needs_recording", "unclear") else "unclear"
     for k in ("summary", "reason", "alternative"):
         out[k] = fix_josa(str(raw.get(k) or ""))
     log(f"판단: {out['feasible']} — {out['summary'] or out['reason']}")
+    refresh = out["feasible"] == "refresh"   # 사이트의 지금 화면 내용으로 매뉴얼 바꾸기
+    if refresh:
+        if macro.get("kind") == "excel":
+            out["feasible"] = "unclear"
+            out["reason"] = "지금 화면 내용으로 바꾸기는 사이트·창 매크로에서만 됩니다. 엑셀은 바꿀 값을 직접 적어 주세요."
+        else:
+            out["feasible"], out["refresh"] = "yes", True
     if out["feasible"] != "yes":
         return _save(rec_dir, out)
 
@@ -340,6 +350,13 @@ def propose(rid: str, request: str, values: dict | None = None, log=print) -> Pa
     if web_changes and new.get("kind") == "excel":
         problems.append("엑셀 매크로에는 화면 항목 바꾸기를 쓸 수 없습니다.")
         web_changes = []
+    win = new.get("kind") == "window"
+    forced: dict[int, str] = {}   # 창 매크로: 실행하면서 그 단계에 이르면 지금 화면에서 고른다 (다시 처음부터 실행할 수 없음)
+    if win:
+        for ch in web_changes:
+            if by_no.get(ch.get("step")):
+                forced[ch["step"]] = str(ch.get("target_hint", ""))
+        web_changes = []
     for ch in web_changes:
         step = by_no.get(ch.get("step"))
         if step is None:
@@ -365,6 +382,7 @@ def propose(rid: str, request: str, values: dict | None = None, log=print) -> Pa
                            "input_type": el.get("type", ""), "label": el.get("label", ""), "group_label": "",
                            "text": el.get("text", "") if el["tag"] in ("a", "button") or el.get("type") in ("submit", "button") else "",
                            "selector": el.get("selector", "")}
+        step.pop("click_at", None)   # 다른 요소로 바뀜 → 예전 누른 자리는 맞지 않음
         step["action"] = action
         step["target"] = fix_josa(str(pick.get("target") or el.get("label") or el.get("text") or step["target"]))
         val = str(ch.get("value") or pick.get("value") or "")
@@ -411,7 +429,7 @@ def propose(rid: str, request: str, values: dict | None = None, log=print) -> Pa
             out["manual_changes"].append({"block": i, "before": strip(blocks[i]), "after": strip(new_blocks[i])})
     new_manual = "".join(new_blocks) if blocks else ""
 
-    if not out["macro_changes"] and not out["web_changes"] and not out["manual_changes"] and not problems:
+    if not refresh and not out["macro_changes"] and not out["web_changes"] and not out["manual_changes"] and not problems:
         problems.append("바뀌는 내용이 없습니다. 요청을 조금 더 구체적으로 적어 주세요.")
     out["problems"] = problems
 
@@ -426,22 +444,51 @@ def propose(rid: str, request: str, values: dict | None = None, log=print) -> Pa
     new_path = edits_dir / f"{pid}_macro.json"
     write_json(new_path, new)
     # 실행에 영향을 주는 변경이 있을 때만 시험 실행 (설명·이름만 바뀌면 실행은 그대로)
-    behavior = out["web_changes"] or any(c["field"] not in ("description", "target") for c in out["macro_changes"])
+    behavior = refresh or forced or out["web_changes"] or any(c["field"] not in ("description", "target") for c in out["macro_changes"])
+    live: dict = {}   # refresh: 단계별 지금 화면 {step: {url, text, shot}}
     if not problems and behavior:
         try:
             vals = _test_values(rid, new, values)
             first_web = min((c["step"] for c in out["web_changes"]), default=None)
+            shots_dir = edits_dir / f"{pid}_shots"
+            capture = ((_live_capture_win if win else _live_capture)(live, shots_dir, pid)) if refresh else None
+            fixer = _window_fixer(request, new, forced, refresh, out, log) if win else None
+            reasons = ADAPT_REASONS + (("action_failed",) if refresh else ())
+            if win:
+                log("창 매크로는 그 프로그램에서 실제로 실행됩니다 (데이터 변경 단계 직전에 멈춤). "
+                    "마우스·키보드가 필요한 단계는 잠시 손을 떼면 진행합니다")
             for attempt in range(MAX_ADAPT + 1):
-                log("바꾼 매크로 시험 실행 중 (숨김)" if attempt == 0 else f"이어지는 단계를 맞춘 뒤 다시 시험 실행 ({attempt})")
-                res = run_macro(new_path, vals, headless=True, checks=True, allow_changes=False, log=lambda *a: None)
+                log(("사이트를 다시 돌며 지금 화면 읽는 중 (숨김)" if refresh and not win else
+                     "프로그램을 다시 돌며 지금 화면 읽는 중" if refresh else "바꾼 매크로 시험 실행 중")
+                    if attempt == 0 else f"이어지는 단계를 맞춘 뒤 다시 시험 실행 ({attempt})")
+                live.clear()
+                res = run_macro(new_path, vals, headless=True, checks=True, allow_changes=False, log=lambda *a: None,
+                                on_step=capture, window_fix=fixer)
                 ok = res["success"] or res.get("stop_reason") == "user_declined"
                 k = res.get("stopped_at")
-                # 바꾼 화면 항목 때문에 다음 화면이 달라진 경우: 멈춘 단계를 새 화면에 맞춰 고치고 다시 시험
-                if (ok or first_web is None or k is None or k <= first_web or attempt == MAX_ADAPT
-                        or res.get("stop_reason") not in ("unexpected_page", "element_not_found")):
+                if win:   # 창 프로그램은 처음 상태로 되돌릴 수 없어 한 번만 실행 (바뀐 항목은 실행하면서 맞춤)
+                    write_json(new_path, new)
+                    for n, hint in forced.items():
+                        problems.append(f"{n}단계까지 가지 못해 '{hint}'(으)로 바꾸지 못했습니다.")
                     break
-                if not _adapt_step(rid, request, new, new_path, vals, k, out, log):
+                # refresh: 단계는 됐지만 예전 위치에 있는 '다른 글자' 항목을 누른 경우도 맞춘다 (없어진 영화 → 다른 영화가 그 자리에)
+                wrong = sorted(n for n, v in live.items() if n != "끝" and v.get("other")) if refresh else []
+                if ok and wrong and attempt < MAX_ADAPT:
+                    log(f"{wrong[0]}단계: 녹화 때 항목이 없어 그 자리의 '{live[wrong[0]]['other']}'이(가) 눌림 → 요청에 맞게 다시 고름")
+                    if not _adapt_step(rid, request, new, new_path, vals, wrong[0], out, log, refresh=True):
+                        break
+                    vals = _test_values(rid, new, values)
+                    continue
+                # 바꾼 화면 항목(또는 바뀐 사이트 내용) 때문에 맞지 않는 단계: 지금 화면에 맞춰 고치고 다시 시험
+                can_adapt = k is not None and (refresh or (first_web is not None and k > first_web))
+                if ok or not can_adapt or attempt == MAX_ADAPT or res.get("stop_reason") not in reasons:
                     break
+                if not _adapt_step(rid, request, new, new_path, vals, k, out, log, refresh=refresh):
+                    break
+                vals = _test_values(rid, new, values)   # 맞춘 단계의 값이 바뀌었을 수 있음
+            for n in (sorted(n for n, v in live.items() if n != "끝" and v.get("other")) if refresh else []):
+                problems.append(f"{n}단계: 녹화 때 항목이 지금 화면에 없어 다른 항목('{live[n]['other']}')이 눌립니다. "
+                                "어떤 것으로 바꿀지 요청에 적어 주세요.")
             note = ("모든 단계 성공" if res["success"] else
                     f"데이터 변경 단계({res['stopped_at']}단계) 직전까지 성공 — 시험이라 저장·등록은 하지 않음" if ok else
                     f"{res['stopped_at']}단계에서 멈춤: {res.get('stop_message', '')}")
@@ -454,13 +501,19 @@ def propose(rid: str, request: str, values: dict | None = None, log=print) -> Pa
             log(out["test"]["message"])
         # 이어서 맞춘 단계가 있으면 매뉴얼의 그 단계 설명도 반영
         _patch_manual_for_steps(blocks, new_blocks, macro, new, out, touched)
+        if refresh and out["test"].get("success") and live and blocks:
+            _refresh_manual(macro.get("name") or rid, rid, pid, request, new, blocks, new_blocks, touched, live, out, log)
         new_manual = "".join(new_blocks) if blocks else ""
         if new_manual:   # 이어서 맞춘 뒤의 매뉴얼로 다시 검사
             from .review import code_review
-            out["warnings"] = [f"[{i['level']}] {i['message']}" for i in code_review(manual, new_manual, new)]
+            out["warnings"] = [f"[{i['level']}] {i['message']}" for i in code_review(manual, new_manual, new)
+                               if not (out.get("live_shots") and "스크린샷" in i["message"])]   # 사진은 새것으로 바꿈
     elif not problems:
         out["test"] = {"ran": False, "success": True, "message": "설명·매뉴얼만 바뀌고 실행 방식은 그대로라 시험 실행은 하지 않습니다."}
 
+    if refresh and out["test"].get("success") and not out["manual_changes"] and not out.get("live_shots"):
+        problems.append("사이트의 지금 화면을 읽었지만 매뉴얼에서 바뀔 내용을 찾지 못했습니다. 무엇이 바뀌었는지 조금 더 적어 주세요.")
+    out["problems"] = problems
     out["applicable"] = not problems and out["test"].get("success", False)
     out["new_macro_file"] = new_path.name
     if new_manual:
@@ -472,15 +525,257 @@ def propose(rid: str, request: str, values: dict | None = None, log=print) -> Pa
 MAX_ADAPT = 6   # 바뀐 화면에 맞춰 이어지는 단계를 고치는 최대 횟수
 
 
-def _adapt_step(rid: str, request: str, new: dict, new_path: Path, vals: dict, k: int, out: dict, log) -> bool:
-    """k단계가 새 화면에서 맞지 않음 → 그 화면 구조를 읽고, 원래 단계와 같은 역할의 항목으로 바꾼다."""
+ADAPT_REASONS = ("unexpected_page", "element_not_found")
+LIVE_TEXT = 3000      # 화면 하나에서 AI에게 보낼 글자 수
+LIVE_TOTAL = 30000    # 화면 전체 글자 수 한도
+
+
+def _live_capture(live: dict, shots_dir: Path, pid: str):
+    """run_macro의 on_step: 단계 직전 화면의 글자와 사진(누를 곳 빨간 테두리)을 모은다.
+    '이동' 단계는 도착한 화면을 그 단계 사진으로 쓴다 (녹화 때와 같게)."""
+    from runner.common import find_element
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    pending = {"go": None}
+
+    def shot(page, n: int, el=None) -> str:
+        name = f"live_{pid}_{n:03d}.jpg"
+        if el is not None:
+            el.evaluate("e => { e.dataset.liveOl = e.style.outline; e.style.outline = '3px solid #e53935';"
+                        " e.scrollIntoView({block: 'center'}); }")
+        try:
+            page.screenshot(path=str(shots_dir / name), type="jpeg", quality=70)
+        finally:
+            if el is not None:
+                el.evaluate("e => { e.style.outline = e.dataset.liveOl || ''; delete e.dataset.liveOl; }")
+        return name
+
+    def grab(page, step):
+        try:
+            text = page.inner_text("body")[:LIVE_TEXT]
+        except Exception:
+            text = ""
+        url = urlparse(page.url).path
+        if pending["go"] is not None:   # 앞의 '이동' 단계: 도착한 화면
+            n = pending["go"]
+            live[n] = {"url": url, "text": text, "shot": shot(page, n)}
+            pending["go"] = None
+        if step is None:
+            live["끝"] = {"url": url, "text": text, "shot": ""}
+            return
+        n = step["step"]
+        if step["action"] == "이동":
+            pending["go"] = n
+            return
+        el, other = None, ""
+        if step.get("locator") and step["action"] not in ("대기", "스크롤", "수집", "계산"):
+            try:
+                el, _ = find_element(page, step["locator"])
+                want = re.sub(r"\s+", "", step["locator"].get("text") or "")
+                got = re.sub(r"\s+", "", el.inner_text() if el is not None else "")
+                if el is not None and want and want not in got:   # 위치로는 찾았지만 글자가 다른 항목 (예: 다른 영화)
+                    other = got[:40]
+            except Exception:
+                el = None
+        live[n] = {"url": url, "text": text, "shot": shot(page, n, el), "other": other}
+    return grab
+
+
+# ------------------------------------------------------------------ 창(PC 프로그램) 매크로: 지금 화면 읽기·맞추기
+
+WIN_SKIP = {"WindowControl", "PaneControl", "GroupControl", "TitleBarControl", "ScrollBarControl", "ThumbControl"}
+
+
+def _win_controls(hwnd: int, limit: int = 300) -> list[dict]:
+    """창 안의 이름 있는 항목 목록 (접근성 정보). 비밀번호 칸 값은 읽지 않는다."""
+    import uiautomation as auto
+    win = auto.ControlFromHandle(hwnd)
+    out = []
+    if win is None:
+        return out
+    for c, _ in auto.WalkControl(win, maxDepth=25):
+        name, t = (c.Name or "").strip(), c.ControlTypeName
+        if not name or t in WIN_SKIP:
+            continue
+        out.append({"name": name[:60], "type": t, "automation_id": c.AutomationId or "", "class": c.ClassName or ""})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _win_text(hwnd: int) -> tuple[str, str]:
+    """(창 제목, 화면 글자) — 항목 이름을 위에서부터 이어 붙인다."""
+    import uiautomation as auto
+    win = auto.ControlFromHandle(hwnd)
+    lines, last = [], None
+    for x in _win_controls(hwnd, 600):
+        if x["name"] != last:
+            lines.append(x["name"])
+        last = x["name"]
+    return (win.Name if win is not None else ""), "\n".join(lines)[:LIVE_TEXT]
+
+
+def _win_shot(hwnd: int, ctrl, path: Path) -> str:
+    """창 사진 (누를 항목에 빨간 테두리). 실패하면 ''."""
+    from recorder.excel_com import grab_window, save_jpeg
+    from recorder.window_record import rect_of
+    img = grab_window(hwnd, allow_screen=True)
+    if img is None:
+        return ""
+    if ctrl is not None:
+        try:
+            from PIL import ImageDraw
+            left, top, right, _ = rect_of(hwnd)
+            k = img.width / max(1, right - left)
+            r = ctrl.BoundingRectangle
+            ImageDraw.Draw(img).rectangle([(r.left - left) * k, (r.top - top) * k, (r.right - left) * k, (r.bottom - top) * k],
+                                          outline=(229, 57, 53), width=4)
+        except Exception:
+            pass
+    save_jpeg(img, path)
+    return path.name
+
+
+def _live_capture_win(live: dict, shots_dir: Path, pid: str):
+    """창 매크로의 on_step: 단계 직전 창의 글자와 사진을 모은다."""
+    shots_dir.mkdir(parents=True, exist_ok=True)
+
+    def grab(ctx: dict, step):
+        title, text = _win_text(ctx["hwnd"])
+        if step is None:
+            live["끝"] = {"url": title, "text": text, "shot": ""}
+            return
+        n = step["step"]
+        try:
+            name = _win_shot(ctx["hwnd"], ctx.get("control"), shots_dir / f"live_{pid}_{n:03d}.jpg")
+        except Exception:
+            name = ""
+        live[n] = {"url": title, "text": text, "shot": name, "other": ""}
+    return grab
+
+
+def _window_fixer(request: str, new: dict, forced: dict, refresh: bool, out: dict, log):
+    """창 매크로의 fix: 바꾸라고 한 단계(forced)나, 녹화 때 항목이 없어졌거나 다른 항목으로 바뀐 단계(refresh)를
+    실행하는 그 자리에서 지금 화면 항목 중 AI가 골라 바꾼다. 고른 결과는 new(변경안 매크로)에도 반영."""
+    from runner.window_macro import _norm
+    by_no = {s["step"]: s for s in new["steps"]}
+
+    def fix(hwnd: int, step: dict, c):
+        n = step["step"]
+        el = (step.get("window") or {}).get("element") or {}
+        hint = forced.pop(n, None)
+        if hint is None:
+            if not refresh or not el.get("name"):
+                return None
+            if c is not None and _norm(c.Name or "") == _norm(el["name"]):
+                return None
+            now = "지금 화면에 없다" if c is None else f"다른 항목('{(c.Name or '').strip()}')으로 바뀌었다"
+            hint = (f"원래는 '{step['target']}' 단계였다. 프로그램 내용이 바뀌어 그 항목이 {now}. 사용자 요청에 맞게 "
+                    f"지금 화면에서 같은 역할로 대신 고를 항목을 고른다. 요청으로 정할 수 없으면 -1.")
+        ctrls = _win_controls(hwnd)
+        log(f"{n}단계: 지금 화면에서 '{step['target']}' 대신 쓸 항목 찾는 중 (항목 {len(ctrls)}개)")
+        pick = pick_element(request, hint, step, [{"tag": x["type"], "id": x["automation_id"], "text": x["name"]} for x in ctrls])
+        idx = pick.get("index")
+        if not isinstance(idx, int) or not 0 <= idx < len(ctrls):
+            out["problems"].append(f"{n}단계 '{step['target']}'에 맞는 항목을 지금 화면에서 찾지 못했습니다. 무엇으로 바꿀지 요청에 적어 주세요.")
+            return None
+        x = ctrls[idx]
+        element = {k: x[k] for k in ("name", "type", "automation_id", "class")}
+        s = by_no[n]
+        before = {"action": s["action"], "target": s["target"], "value": _shown_value(new, s)}
+        target = fix_josa(str(pick.get("target") or x["name"]))[:40]
+        value = str(pick.get("value") or "").strip() if s["action"] == "입력" else ""
+        s["window"]["element"] = element
+        s["target"] = target
+        if value:
+            _set_value(new, s, value)
+        s["description"] = fix_josa(f"'{x['name']}' 칸에 '{value}'을(를) 입력한다" if value else f"'{x['name']}'을(를) 누른다")
+        out["web_changes"].append({"step": n, "hint": hint[:80], "reason": fix_josa(str(pick.get("reason", ""))),
+                                   "before": before, "after": {"action": s["action"], "target": target, "value": _shown_value(new, s)},
+                                   "element": {"tag": x["type"], "id": x["automation_id"], "label": "", "text": x["name"]},
+                                   "adapted": hint.startswith("원래는")})
+        return {"element": element, "target": target, "value": value or None}
+    return fix
+
+
+def _refresh_manual(name: str, rid: str, pid: str, request: str, new: dict, blocks: list[str], new_blocks: list[str],
+                    touched: set, live: dict, out: dict, log) -> None:
+    """지금 화면 글자를 근거로 AI가 매뉴얼 조각을 고치고, 단계 사진을 새로 찍은 사진으로 바꾼다."""
+    import os
+    from .llm_client import generate_json
+    screens, prev, total = [], None, 0
+    for key in sorted((k for k in live if k != "끝"), key=int) + (["끝"] if "끝" in live else []):
+        t = live[key]["text"]
+        txt = "(앞 단계와 같은 화면)" if t == prev else t
+        if total + len(txt) > LIVE_TOTAL:
+            txt = "(글자 수 한도로 생략)"
+        total += len(txt)
+        screens.append({"step": key, "url": live[key]["url"], "text": txt})
+        prev = t
+    steps = [{"step": s["step"], "action": s["action"], "target": s["target"], "value": _shown_value(new, s),
+              "description": s.get("description", "")} for s in new["steps"]]
+    view_blocks = [{"block": i, "text": "\n".join(l for l in b.splitlines() if not IMG_LINE.match(l)).strip()}
+                   for i, b in enumerate(new_blocks)]
+    log(f"읽은 화면 {len(screens)}개 → AI가 매뉴얼에 반영하는 중")
+    try:
+        res = generate_json(fill_prompt(load_prompt("edit_refresh"), RECORDING_NAME=name, REQUEST=request,
+                                        STEPS=steps, SCREENS=screens, BLOCKS=view_blocks))
+    except Exception as e:
+        out["problems"].append(f"지금 화면 내용을 매뉴얼에 반영하지 못했습니다: {str(e).splitlines()[0][:150]}")
+        return
+    res = res if isinstance(res, dict) else {}
+    if res.get("summary"):
+        out["summary"] = fix_josa(str(res["summary"]))
+    by_no = {s["step"]: s for s in new["steps"]}
+    for ch in res.get("manual_changes", []) or []:
+        if not isinstance(ch, dict) or not isinstance(ch.get("block"), int) or not 0 <= ch["block"] < len(new_blocks):
+            continue
+        i, text = ch["block"], fix_josa(str(ch.get("text", ""))).rstrip()
+        if not text:
+            continue
+        # 처리 순서 단계 조각의 '값' 줄은 매크로 값 그대로 (AI가 바꾸지 못함)
+        m = re.match(r"^(\d+)\.\s", text)
+        s = by_no.get(int(m.group(1))) if m else None
+        if s and not VAR.search(str(s.get("value", ""))) and _shown_value(new, s):
+            text = re.sub(r"(값: `)([^`]*)(`)", lambda mm: mm.group(1) + _shown_value(new, s) + mm.group(3), text, count=1)
+        imgs = [l for l in new_blocks[i].splitlines() if IMG_LINE.match(l)]
+        new_blocks[i] = text + ("\n\n" + "\n\n".join(imgs) if imgs else "") + "\n\n"
+        touched.add(i)
+    # 단계 사진 바꾸기: ![N단계](…) → 새로 찍은 사진 (적용할 때 녹화 폴더로 복사)
+    base = os.path.relpath(RECORDINGS_DIR / rid, MANUALS_DIR).replace("\\", "/")
+    used = []
+    for i, b in enumerate(new_blocks):
+        def swap(mm: re.Match) -> str:
+            n = int(mm.group(1))
+            if n in live and live[n].get("shot"):
+                used.append({"step": n, "file": live[n]["shot"]})
+                return f"![{n}단계]({base}/screenshots/{live[n]['shot']})"
+            return mm.group(0)
+        nb = re.sub(r"!\[(\d+)단계\]\([^)]+\)", swap, b)
+        if nb != b:
+            new_blocks[i] = nb
+            touched.add(i)
+    out["live_shots"] = used
+    out["screens_read"] = len(screens)
+    strip = lambda t: "\n".join(l for l in t.splitlines() if not IMG_LINE.match(l)).strip()
+    out["manual_changes"] = [{"block": i, "before": strip(blocks[i]), "after": strip(new_blocks[i])}
+                             for i in sorted(touched) if i < len(blocks) and strip(blocks[i]) != strip(new_blocks[i])]
+
+
+def _adapt_step(rid: str, request: str, new: dict, new_path: Path, vals: dict, k: int, out: dict, log,
+                refresh: bool = False) -> bool:
+    """k단계가 새 화면에서 맞지 않음 → 그 화면 구조를 읽고, 원래 단계와 같은 역할의 항목으로 바꾼다.
+    refresh(사이트 내용이 바뀜)면 사용자 요청에 맞는 항목을 고른다 (예: 없어진 영화 → 요청한 날의 영화)."""
     step = next((s for s in new["steps"] if s["step"] == k), None)
     if step is None:
         return False
     try:
-        log(f"{k}단계: 바뀐 화면에서 '{step['target']}' 역할의 항목 찾는 중 (숨김 브라우저)")
+        log(f"{k}단계: 지금 화면에서 '{step['target']}' 대신 쓸 항목 찾는 중 (숨김 브라우저)")
         elements, url = inspect_elements(new_path, vals, k)
-        hint = (f"원래는 '{step['target']}'({step['action']}) 단계였다. 화면이 바뀌었으니, 이 새 화면에서 같은 역할을 하는 항목을 고른다 "
+        hint = (f"원래는 '{step['target']}'({step['action']}, 값 '{_shown_value(new, step)}') 단계였다. 사이트 내용이 바뀌어 "
+                f"그 항목이 지금 화면에 없다. 사용자 요청에 맞게, 지금 화면에서 같은 역할로 대신 고를 항목을 고른다 "
+                f"(예: 없어진 영화 → 요청한 날 상영하는 영화 중 요청에 맞는 것). 요청으로 정할 수 없으면 -1."
+                if refresh else
+                f"원래는 '{step['target']}'({step['action']}) 단계였다. 화면이 바뀌었으니, 이 새 화면에서 같은 역할을 하는 항목을 고른다 "
                 f"(예: 조회 버튼 → 이 화면의 조회 버튼, 엑셀 다운로드 → 이 화면의 다운로드).")
         pick = pick_element(request, hint, step, elements)
     except Exception as e:
@@ -496,10 +791,13 @@ def _adapt_step(rid: str, request: str, new: dict, new_path: Path, vals: dict, k
                        "input_type": el.get("type", ""), "label": el.get("label", ""), "group_label": "",
                        "text": el.get("text", "") if el["tag"] in ("a", "button") or el.get("type") in ("submit", "button") else "",
                        "selector": el.get("selector", "")}
+    step.pop("click_at", None)   # 다른 요소로 바뀜 → 예전 누른 자리는 맞지 않음
     step["page_url"] = url   # 이 단계는 이제 새 화면에서 한다
     step["target"] = fix_josa(str(pick.get("target") or el.get("label") or el.get("text") or step["target"]))[:40]
     if step["action"] not in ("다운로드",):   # 다운로드는 다운로드 단계로 유지
         step["action"] = pick.get("action") if pick.get("action") in ("클릭", "입력", "선택") else step["action"]
+    if refresh and step["action"] in ("입력", "선택") and str(pick.get("value") or "").strip():
+        _set_value(new, step, str(pick["value"]).strip())   # 예: 드롭다운에서 없어진 값 → 지금 있는 값
     verb = {"클릭": "클릭한다", "입력": "입력한다", "선택": "선택한다", "다운로드": "눌러 파일을 내려받는다"}.get(step["action"], "클릭한다")
     step["description"] = fix_josa(f"'{step['target']}'을(를) {verb}")
     write_json(new_path, new)
@@ -565,13 +863,30 @@ def apply(rid: str, pid: str) -> dict:
             m = mac.get(s["step"])
             if not m:
                 continue
-            for k in ("action", "target", "description", "locator", "excel"):
+            for k in ("action", "target", "description", "locator", "excel", "window"):
                 if k in m:
                     s[k] = m[k]
             s["value"] = _shown_value(new_macro, m)
         write_json(sp, steps)
 
-    if prop.get("new_manual_file") and prop.get("manual_changes"):
+    # 사이트를 다시 돌며 새로 찍은 단계 사진: 녹화 폴더로 복사 (예전 사진은 그대로 두어 이전 버전 매뉴얼도 보임)
+    shots = prop.get("live_shots") or []
+    if shots:
+        import shutil
+        dst = RECORDINGS_DIR / rid / "screenshots"
+        dst.mkdir(exist_ok=True)
+        for s in shots:
+            src = edits / f"{pid}_shots" / s["file"]
+            if src.exists():
+                shutil.copy2(src, dst / s["file"])
+        if sp.exists():   # 매뉴얼을 다시 만들어도 새 사진을 쓰도록
+            steps = read_json(sp)
+            new_shot = {s["step"]: f"screenshots/{s['file']}" for s in shots}
+            for s in steps["steps"]:
+                if s["step"] in new_shot:
+                    s["screenshot"] = new_shot[s["step"]]
+            write_json(sp, steps)
+    if prop.get("new_manual_file") and (prop.get("manual_changes") or shots):
         backup_manual(rid, "말로 고치기 전")
         (MANUALS_DIR / f"{rid}.md").write_text((edits / prop["new_manual_file"]).read_text(encoding="utf-8"), encoding="utf-8")
         write_json(RECORDINGS_DIR / rid / "manual_edited.json", {"edited_at": now_iso(), "by": "말로 고치기"})

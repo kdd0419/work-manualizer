@@ -49,18 +49,34 @@ def describe(ev: dict) -> str:
     return f"{where}{obj}{verb}"
 
 
+def _guess_changes(ev: dict) -> bool:
+    """버튼 이름으로 데이터 변경 단계(저장·등록·예매 등)인지 추정한다. 실행 때 허용하지 않으면 그 직전에 멈춘다."""
+    from .interpret import CHANGE_WORDS
+    el = ev.get("element") or {}
+    if ev["type"] not in ("click", "double_click") or el.get("type") not in ("ButtonControl", "SplitButtonControl", "MenuItemControl"):
+        return False
+    return any(w in el.get("name", "") for w in CHANGE_WORDS + ("예매", "결제", "주문", "이체", "송금", "발송"))
+
+
 def _step(ev: dict, data: dict) -> dict:
     el = ev.get("element") or {}
     t = ev["type"]
     target = ev.get("window_title", "") if t == "start" else (f"{ev.get('key', '')} 키" if t == "key" else _target(el))
     return {"event_seq": ev["seq"], "action": ACTION.get(t, t), "target": target,
             "value": ev.get("value", "") if t == "input" else "",
-            "description": fix_josa(describe(ev)), "changes_data": False, "locator": {}, "page_url": "",
+            "description": fix_josa(describe(ev)), "changes_data": _guess_changes(ev), "locator": {}, "page_url": "",
             "screenshot": ev.get("screenshot", ""),
             "window": {"title": ev.get("window_title") or data.get("window_title", ""), "app": data.get("app", ""),
                        "control_type": el.get("type", ""), "dialog": bool(ev.get("dialog")),
                        "named": bool(el.get("name")) or t in ("start", "key"),
-                       "point": {"x": ev["x"], "y": ev["y"]} if "x" in ev else None}}
+                       "point": {"x": ev["x"], "y": ev["y"]} if "x" in ev else None,
+                       **({"to": ev["to"]} if ev.get("to") else {}),   # 끌기: 놓은 위치 (창 안 좌표)
+                       # 매크로로 다시 실행할 때 대상을 찾는 정보 (접근성 이름·자동화 id·종류)
+                       "element": {k: el.get(k, "") for k in ("name", "type", "automation_id", "class")} if el else {},
+                       "path": ev.get("path", []), "password": bool(ev.get("password")), "key": ev.get("key", ""),
+                       # 체크박스: 누른 뒤 상태(체크됨/해제) — 실행 때 이미 그 상태면 누르지 않음
+                       **({"checked": bool(ev["checked"])} if ev.get("checked") is not None else {}),
+                       "kind": t}}
 
 
 def _ai_polish(name: str, data: dict, steps: list[dict], rec_dir: Path, prompt_version: str, log) -> dict[int, dict]:

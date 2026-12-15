@@ -27,7 +27,7 @@ STAFF_DIR = ROOT / "staff"
 RETIRED_DIR = STAFF_DIR / "_retired"
 MAX_HISTORY = 50
 AVATARS = ["🧑‍💼", "👩‍💼", "🧑‍💻", "👩‍💻", "🤖", "🦉", "🐻", "🐱", "🦊", "🐧"]
-STEP_TYPES = ("run", "calc", "ai", "approve", "output")
+STEP_TYPES = ("recv", "run", "calc", "ai", "approve", "output")
 DUTY_STEP_LINE = re.compile(r"^\[단계 (\d+)/(\d+)\]\s*(.*)")
 
 # 비밀 값(비밀번호 등)은 파일에 남기지 않고 결재 전까지 메모리에만 둔다
@@ -119,6 +119,10 @@ def check_duty(duty: dict, macro_exists) -> dict:
             c["macro"] = st["macro"]
             if st.get("input_from"):
                 c["input_from"] = st["input_from"]
+        elif st["type"] == "recv":   # 📥 다른 직원 결과 받기
+            if not re.fullmatch(r"s\d{8,}", str(st.get("staff") or "")) or not (STAFF_DIR / f"{st['staff']}.json").exists():
+                raise StaffError(f"{i}번째 단계 '{c['name']}': 결과를 받을 직원을 골라 주세요.")
+            c.update(staff=st["staff"], duty=str(st.get("duty") or ""), fresh="any" if st.get("fresh") == "any" else "today")
         elif st["type"] == "calc":
             c.update(input=st.get("input") or "", plan=st.get("plan") or [], **({"as": st["as"]} if st.get("as") else {}))
             if isinstance(st.get("ui"), dict):   # 조립 화면에서 고른 계산 방식·칸 (다시 고칠 때 그대로 보이게)
@@ -212,6 +216,11 @@ def update_settings(sid: str, body: dict) -> dict:
     for k in ("confirm_daily", "ask_each_time"):
         if k in body:
             s[k] = bool(body[k])
+    # 업무 묶음 이름만 바꾸기 (단계는 그대로라 검증·첫 근무 결재를 다시 받지 않음)
+    for d in s["duties"]:
+        nm = str((body.get("duty_names") or {}).get(d["id"]) or "").strip()[:40]
+        if nm:
+            d["name"] = nm
     return save(s)
 
 
@@ -397,6 +406,47 @@ def mark_schedule_done(sid: str, did: str) -> None:
     sc = duty_of(s, did).get("schedule") or {}
     if sc.get("on"):
         sc["last"] = datetime.now().date().isoformat()
+        save(s)
+
+
+# ------------------------------------------------------------------ 🔗 앞 직원이 끝나면 이어서 근무
+def set_after(sid: str, did: str, af: dict) -> dict:
+    """업무 묶음의 시작 조건: 고른 직원들이 모두 근무를 마치면(완료) 이어서 근무. 켠 뒤에 끝난 근무부터 센다."""
+    s = load(sid)
+    d = duty_of(s, did)
+    if not af or not af.get("on"):
+        d["after"] = {"on": False}
+        return save(s)
+    ids = [x for x in dict.fromkeys(str(x) for x in af.get("staff") or []) if x != sid]
+    for x in ids:
+        _path(x)   # 없는 직원이면 StaffError
+    if not ids:
+        raise StaffError("먼저 근무를 마쳐야 할 직원을 하나 이상 골라 주세요.")
+    d["after"] = {"on": True, "staff": ids, "since": _now()}
+    return save(s)
+
+
+def after_due(d: dict, others: dict[str, dict]) -> bool:
+    """고른 직원들이 모두, 이 묶음이 마지막으로 이어서 시작한 뒤(또는 켠 뒤)에 근무를 완료했으면 True."""
+    af = d.get("after") or {}
+    if not af.get("on") or not af.get("staff"):
+        return False
+    mark = max(af.get("since", ""), af.get("last", ""))
+    for x in af["staff"]:
+        o = others.get(x)
+        if not o or o.get("status") in ("working", "asking", "queued", "approved", "pending"):
+            return False
+        last_done = next((h["at"] for h in o.get("history", []) if h.get("result") == "done"), "")
+        if last_done <= mark:
+            return False
+    return True
+
+
+def mark_after_done(sid: str, did: str) -> None:
+    s = load(sid)
+    af = duty_of(s, did).get("after") or {}
+    if af.get("on"):
+        af["last"] = _now()
         save(s)
 
 

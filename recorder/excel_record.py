@@ -84,7 +84,7 @@ def _is_subsequence(small: list, big: list) -> list[int] | None:
 
 def _key_col(sheet: dict) -> int | None:
     """데이터 행마다 값이 모두 다르고 비어 있지 않은 첫 열 (행을 찾는 열쇠). 없으면 None."""
-    rows = sheet["v"][1:]
+    rows = [r for r in sheet["v"][1:] if any(v != "" for v in r)]   # 표와 합계 행 사이 빈 줄은 빼고 본다
     if len(rows) < 2:
         return None
     for j in range(sheet["last_col"]):
@@ -147,6 +147,22 @@ def diff_sheet(prev: dict, cur: dict, created: bool, last_rows: dict) -> list[di
             events.append({"type": "delete_rows", "sheet": name, "header": head,
                            "deleted": [pv[j] for j in removed], "kept": kept,
                            "deleted_rows": [j + 2 for j in removed], "last_row_before": prev["last_row"]})
+            return events
+
+    # 3-2) 중간에 행 삽입: 원래 행들이 순서대로 다 남아 있고, 마지막 행보다 위에 새 행이 끼어듦
+    #      (아래 칸이 한 줄씩 밀려 '수십 칸 값 변경'으로 기록되던 문제 — 상대 참조 수식은 R1C1로 비교해야 같게 보임)
+    if same_header and len(crow) > len(prow):
+        # 행을 비교할 때 수식 칸은 '수식'으로만 본다 — 합계 행의 SUM 범위처럼 Excel이 알아서 늘린 수식 때문에 어긋나지 않게
+        sig = lambda r: tuple("=" if str(x).startswith("=") else x for x in r)   # noqa: E731
+        pr, cr = [sig(r) for r in prev["f"][1:]], [sig(r) for r in cur["f"][1:]]
+        added = _is_subsequence(pr, cr)
+        if added and added != list(range(len(pr), len(cr))):
+            rows = [{"row": j + 2, "cells": [{"col": c + 1, "header": _cell(cur["f"], 1, c + 1), "formula": cur["f"][j + 1][c],
+                                              "r1c1": cur["r1c1"][j + 1][c], "value": cur["v"][j + 1][c]}
+                                             for c in range(len(cur["f"][j + 1])) if cur["f"][j + 1][c] != ""]}
+                    for j in added]
+            events.append({"type": "insert_rows", "sheet": name, "header": head, "rows": rows,
+                           "last_row_before": prev["last_row"]})
             return events
 
     # 4) 셀 변경
@@ -235,6 +251,8 @@ def _summary(ev: dict) -> str:
         return f"정렬 [{ev['sheet']}] {ev['header'] or '?'} {ev['order']}"
     if t == "delete_rows":
         return f"행 삭제 [{ev['sheet']}] {len(ev['deleted'])}행"
+    if t == "insert_rows":
+        return f"행 삽입 [{ev['sheet']}] {', '.join(str(r['row']) for r in ev['rows'])}행"
     if t == "cells":
         addrs = [c["addr"] for c in ev["changes"]]
         return f"셀 변경 [{ev['sheet']}] {', '.join(addrs[:6])}{' …' if len(addrs) > 6 else ''} ({len(addrs)}칸)"
@@ -308,7 +326,7 @@ def record_excel(file: str | Path, name: str, poll: float = 0.5, wait_stdin: boo
         time.sleep(0.25)   # 화면이 다시 그려질 시간
         rel = f"screenshots/{seq:03d}.jpg"
         try:
-            ok = capture_window(xl.Hwnd, out_dir / rel)
+            ok = capture_window(xl.Hwnd, out_dir / rel, max_width=2000, quality=85, crop=True)   # 데이터 부분만, 더 선명하게
         except Exception:
             ok = False
         return rel if ok else ""

@@ -1,0 +1,57 @@
+[
+  {
+    "ok": true,
+    "stopped_at": null,
+    "reason": null,
+    "note": "",
+    "downloads": [
+      "일별거래집계_20261101_20261118.csv"
+    ],
+    "run_dir": "C:\\Users\\dudgn\\Desktop\\바이브코딩\\teamproject\\runs\\eval_S05_거래집계_상품별_다운로드_20261213_210211_20261213_233559",
+    "scenario": "S05",
+    "name": "거래집계_상품별_다운로드",
+    "set": 1,
+    "inputs": {
+      "start-date": "2026-11-01",
+      "end-date": "2026-11-18",
+      "product-type": "주식"
+    },
+    "expect": "파일 일별거래집계_20261101_20261118.csv"
+  },
+  {
+    "ok": true,
+    "stopped_at": null,
+    "reason": null,
+    "note": "",
+    "downloads": [
+      "일별거래집계_20261001_20261015.csv"
+    ],
+    "run_dir": "C:\\Users\\dudgn\\Desktop\\바이브코딩\\teamproject\\runs\\eval_S05_거래집계_상품별_다운로드_20261213_210211_20261213_233617",
+    "scenario": "S05",
+    "name": "거래집계_상품별_다운로드",
+    "set": 2,
+    "inputs": {
+      "start-date": "2026-10-01",
+      "end-date": "2026-10-15",
+      "product-type": "채권"
+    },
+    "expect": "파일 일별거래집계_20261001_20261015.csv"
+  },
+  {
+    "ok": false,
+    "stopped_at": 10,
+    "reason": "element_not_found",
+    "note": "",
+    "downloads": [],
+    "run_dir": "C:\\Users\\dudgn\\Desktop\\바이브코딩\\teamproject\\runs\\eval_S05_거래집계_상품별_다운로드_20261213_210211_20261213_233634",
+    "scenario": "S05",
+    "name": "거래집계_상품별_다운로드",
+    "set": 3,
+    "inputs": {
+      "start-date": "2026-09-01",
+      "end-date": "2026-09-05",
+      "product-type": "펀드"
+    },
+    "expect": "파일 일별거래집계_20260901_20260905.csv"
+  }
+]

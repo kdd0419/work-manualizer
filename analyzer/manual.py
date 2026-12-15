@@ -7,11 +7,12 @@
 "판단 기준"과 "예외 상황" 섹션에 반영한다.
 """
 import argparse
+import json
 import os
 from datetime import datetime
 from pathlib import Path
 
-from .common import (MANUALS_DIR, RECORDINGS_DIR, fill_prompt, load_prompt, now_iso, read_json,
+from .common import (MACROS_DIR, MANUALS_DIR, RECORDINGS_DIR, fill_prompt, load_prompt, now_iso, read_json,
                      resolve_recording)
 from .josa import fix_josa
 
@@ -85,6 +86,17 @@ def _rule_based(data: dict, answers: list[dict]) -> dict:
     }
 
 
+def _blank_shot(p: Path) -> bool:
+    """캡처에 실패해 통째로 검은(한 색) 사진이면 매뉴얼에 넣지 않는다."""
+    try:
+        from PIL import Image
+        with Image.open(p) as im:
+            lo, hi = im.convert("L").getextrema()
+        return hi - lo < 12
+    except Exception:
+        return not p.exists()
+
+
 def _bullets(items: list[str], empty: str = "- (없음)") -> str:
     """목록을 마크다운 글머리표로."""
     items = [str(i).strip() for i in items or [] if str(i).strip()]
@@ -142,13 +154,15 @@ def render(data: dict, content: dict, rec_dir: Path, answers: list[dict], overvi
             detail.append("**데이터 변경 단계**")
         lines.append(f"{s['step']}. **{s['description']}** ({s['action']} · {s['target']})"
                      + (f"  \n    {' · '.join(detail)}" if detail else ""))
-        if s.get("screenshot"):
+        if s.get("screenshot") and not _blank_shot(rec_dir / s["screenshot"]):
             lines.append(f"\n    ![{s['step']}단계]({shot_base}/{s['screenshot']})\n")
     lines += ["", "## 결과물", _bullets(content.get("outputs"))]
     if answers:
         lines += ["", "## 판단 기준", _bullets(content.get("criteria")),
                   "", "## 예외 상황", _bullets(content.get("exceptions"))]
     lines += ["", "## 주의사항", _bullets(content.get("cautions")), ""]
+    for sec in content.get("extra_sections") or []:   # 📚 배경지식에서 정한 '내 섹션'
+        lines += [f"## {sec['name']}", _bullets(sec.get("items"), "- [확인 필요]"), ""]
     if answers:
         lines += ["## 부록: 담당자 확인 내용", ""]
         lines += [f"- **Q.** {a['question']}  \n  **A.** {a['answer']}" for a in answers]
@@ -239,30 +253,80 @@ def backup_manual(rec_id: str, reason: str = "") -> Path | None:
     return dest
 
 
-def make_manual(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
+def _styled_steps(raw, data: dict) -> dict[int, str]:
+    """AI가 배경지식에 맞춰 다시 쓴 단계 설명 검사: 있는 단계 번호만, 빈 글·너무 긴 글은 버림."""
+    known = {s["step"] for s in data["steps"]}
+    out = {}
+    for x in raw or []:
+        if not isinstance(x, dict):
+            continue
+        try:
+            n = int(x.get("step"))
+        except (TypeError, ValueError):
+            continue
+        t = " ".join(str(x.get("description") or "").split())
+        if n in known and 2 <= len(t) <= 300:
+            out[n] = t
+    return out
+
+
+def _extra_sections(raw, wanted: list[dict]) -> list[dict]:
+    """'내 섹션': 배경지식에 정한 섹션만, 정한 순서대로. AI가 못 채운 곳은 [확인 필요]."""
+    got = {str(x.get("name", "")).strip(): x.get("items") for x in raw or [] if isinstance(x, dict)}
+    out = []
+    for sec in wanted:
+        items = [str(i).strip()[:400] for i in (got.get(sec["name"]) or []) if str(i).strip()][:12]
+        out.append({"name": sec["name"], "items": items or [f"[확인 필요] {sec.get('hint') or sec['name']}"]})
+    return out
+
+
+def make_manual(rec: str | Path, use_ai: bool = True, prompt_version: str = "v2",
                 log=print) -> Path:
-    """매뉴얼을 만들어 manuals/<id>.md에 저장하고 경로를 돌려준다."""
+    """매뉴얼을 만들어 manuals/<id>.md에 저장하고 경로를 돌려준다.
+
+    AI를 쓰면 📚 배경지식(공통 + 이번 매뉴얼 요청)을 함께 보내, 용어·문체·내 섹션을 원하는 대로 맞춘다.
+    단계의 동작·대상·값·사진은 언제나 녹화 기록에서 코드가 채운다 (AI는 설명 문장만).
+    """
+    from . import manual_guide
     rec_dir = resolve_recording(rec)
     steps_path = rec_dir / "steps.json"
     if not steps_path.exists():
         raise FileNotFoundError("steps.json이 없습니다. 먼저 analyzer.interpret를 실행하세요.")
     data = read_json(steps_path)
     answers = load_answers(rec_dir)
+    wanted = manual_guide.sections()
+    styled: dict[int, str] = {}
 
     if use_ai:
         from .llm_client import generate_json
-        log("AI 매뉴얼 작성 요청")
+        guide = manual_guide.prompt_block(data["recording_id"])
+        log("AI 매뉴얼 작성 요청" + (" (📚 배경지식 함께 전달)" if guide != "(없음)" else ""))
         prompt = fill_prompt(load_prompt("manual", prompt_version),
                              RECORDING_NAME=data.get("recording_name", ""),
                              STEPS=_steps_for_prompt(data["steps"]),
-                             ANSWERS=[{"question": a["question"], "answer": a["answer"]} for a in answers])
-        content = generate_json(prompt)
-        if not isinstance(content, dict):
-            content = {}
+                             ANSWERS=[{"question": a["question"], "answer": a["answer"]} for a in answers],
+                             GUIDE=guide, SECTIONS=wanted)
+        raw = generate_json(prompt)
+        if not isinstance(raw, dict):
+            raw = {}
         base = _rule_based(data, answers)
-        content = {k: content.get(k, base[k]) for k in base}
+        content = {k: raw.get(k, base[k]) for k in base}
+        if guide != "(없음)":
+            styled = _styled_steps(raw.get("steps"), data)
+        content["extra_sections"] = _extra_sections(raw.get("extra_sections"), wanted)
     else:
         content = _rule_based(data, answers)
+        content["extra_sections"] = _extra_sections([], wanted)
+
+    # 배경지식에 맞춰 다시 쓴 단계 설명: 매뉴얼에 쓰고, 매크로를 고쳐 처리 순서를 다시 맞출 때도 유지되게 보관
+    sp = rec_dir / "manual_steps.json"
+    if styled:
+        sp.write_text(json.dumps({str(s["step"]): {"orig": s["description"], "text": styled[s["step"]]}
+                                  for s in data["steps"] if s["step"] in styled}, ensure_ascii=False, indent=1), encoding="utf-8")
+        data = {**data, "steps": [{**s, "description": styled.get(s["step"], s["description"])} for s in data["steps"]]}
+        log(f"배경지식에 맞춰 단계 설명 {len(styled)}개를 다시 썼습니다")
+    else:
+        sp.unlink(missing_ok=True)
 
     # 업무·화면 개요 (없으면 지금 만든다 — 예전에 해석한 녹화)
     ov_path = rec_dir / "overview.json"
@@ -280,6 +344,15 @@ def make_manual(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1"
         log("기존 매뉴얼을 이전 버전으로 보관했습니다 (관리 화면의 '↶ 이전 버전'으로 되돌릴 수 있음)")
     path.write_text(fix_josa(render(data, content, rec_dir, answers, overview)), encoding="utf-8")
     (rec_dir / "manual_edited.json").unlink(missing_ok=True)   # 새로 만들었으니 '직접 수정됨' 표시 해제
+    # 직접 고친 매크로·등록한 판단 기준이 있으면 새 매뉴얼에도 그대로 반영
+    macro = MACROS_DIR / f"{data['recording_id']}.json"
+    if (rec_dir / "criteria.json").exists() or (macro.exists() and read_json(macro).get("edited_at")):
+        try:
+            from app.criteria import sync_manual
+            if sync_manual(data["recording_id"], reason="매뉴얼 생성 직후 (판단 기준·고친 매크로 반영 전)"):
+                log("직접 고친 매크로와 판단 기준을 매뉴얼에 반영했습니다")
+        except Exception as e:
+            log(f"판단 기준 반영 실패: {str(e).splitlines()[0][:120]}")
     log(f"매뉴얼 → {path}")
     return path
 
@@ -289,7 +362,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="업무 매뉴얼 생성")
     parser.add_argument("recording", help="녹화 폴더 (recordings/<id>)")
     parser.add_argument("--no-ai", action="store_true", help="AI 없이 기본 틀로 작성 (테스트용)")
-    parser.add_argument("--prompt-version", default="v1")
+    parser.add_argument("--prompt-version", default="v2")
     args = parser.parse_args()
     make_manual(args.recording, use_ai=not args.no_ai, prompt_version=args.prompt_version)
 

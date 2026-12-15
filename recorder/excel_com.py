@@ -7,6 +7,7 @@
 """
 import ctypes
 import re
+from datetime import datetime
 from pathlib import Path
 
 # Excel 상수
@@ -50,9 +51,14 @@ def start_excel(visible: bool = True):
 
 
 def norm(x):
-    """COM에서 읽은 값을 비교하기 쉬운 형태로 (1.0 → 1, None → '')."""
+    """COM에서 읽은 값을 비교하기 쉬운 형태로 (1.0 → 1, None → '', 날짜 → '2026-08-24').
+
+    날짜 칸을 Value2로 읽으면 46258 같은 '날짜 일련번호'가 나와 매뉴얼에 숫자로 적혔다 → Range.Value(날짜형)로 읽고 글자로 바꾼다.
+    """
     if x is None:
         return ""
+    if isinstance(x, datetime):
+        return x.strftime("%Y-%m-%d") if (x.hour, x.minute, x.second) == (0, 0, 0) else x.strftime("%Y-%m-%d %H:%M")
     if isinstance(x, float) and x.is_integer():
         return int(x)
     return x
@@ -163,15 +169,22 @@ def read_sheet(ws) -> dict:
     if last_r and last_c:
         rng = ws.Range(ws.Cells(1, 1), ws.Cells(last_r, last_c))
         r1c1 = _grid(rng.FormulaR1C1, last_r, last_c)
-        v = _grid(rng.Value2, last_r, last_c)
+        raw_v = rng.Value   # Value2가 아니라 Value: 날짜 칸이 날짜로 옴
+        v = _grid(raw_v, last_r, last_c)
     else:
-        r1c1, v = [], []
+        r1c1, v, raw_v = [], [], None
     # 여러 번 나눠 읽는 사이에 사용자가 고치면 수식·값이 서로 다른 순간의 것이 됨 → 다시 읽어 확인
     if last_r and last_c:
         again = _grid(ws.Range(ws.Cells(1, 1), ws.Cells(last_r, last_c)).Formula, last_r, last_c)
         ur2 = ws.UsedRange
         if again != f or len(v) != last_r or ur2.Row + ur2.Rows.Count - 1 != nrows:
             raise ExcelBusy()
+        # 날짜를 직접 친 칸: Formula는 '46258'(일련번호)라서 날짜 글자로 바꿔 둔다 (매뉴얼·다시 실행 모두 날짜로)
+        rows = raw_v if isinstance(raw_v, tuple) else ((raw_v,),)
+        for i, row in enumerate(rows):
+            for j, x in enumerate(row):
+                if isinstance(x, datetime) and not str(f[i][j]).startswith("="):
+                    f[i][j] = v[i][j]
     return {"name": ws.Name, "f": f, "r1c1": r1c1, "v": v, "last_row": last_r, "last_col": last_c,
             "filters": read_filters(ws), "visible": visible_rows(ws, last_r)}
 
@@ -241,37 +254,91 @@ def dpi_scale(hwnd: int) -> float:
         return 1.0
 
 
-def grab_window(hwnd: int):
-    """창 하나의 화면을 PIL 이미지로 (다른 창에 가려져 있어도 그 창만 찍힘). 실패하면 None."""
+def _print_window(hwnd: int, w: int, h: int, flag: int):
     import win32gui
     import win32ui
     from PIL import Image
+    hdc = win32gui.GetWindowDC(hwnd)
+    mfc = win32ui.CreateDCFromHandle(hdc)
+    sdc = mfc.CreateCompatibleDC()
+    bmp = win32ui.CreateBitmap()
+    bmp.CreateCompatibleBitmap(mfc, w, h)
+    sdc.SelectObject(bmp)
+    ctypes.windll.user32.PrintWindow(hwnd, sdc.GetSafeHdc(), flag)
+    info = bmp.GetInfo()
+    img = Image.frombuffer("RGB", (info["bmWidth"], info["bmHeight"]), bmp.GetBitmapBits(True), "raw", "BGRX", 0, 1)
+    win32gui.DeleteObject(bmp.GetHandle())
+    sdc.DeleteDC()
+    mfc.DeleteDC()
+    win32gui.ReleaseDC(hwnd, hdc)
+    return img
+
+
+def _is_front(hwnd: int) -> bool:
+    """그 창(또는 그 창의 대화상자)이 지금 맨 앞 창인지."""
+    u = ctypes.windll.user32
+    u.GetAncestor.restype = ctypes.c_void_p
+    fg = u.GetForegroundWindow()
+    if not fg:
+        return False
+    root = u.GetAncestor(ctypes.c_void_p(fg), 2) or fg   # GA_ROOT
+    return int(root) == int(hwnd) or int(fg) == int(hwnd)
+
+
+def is_blank(img) -> bool:
+    """거의 한 색(검은 화면·흰 화면)인 사진 — 캡처 실패로 본다."""
+    lo, hi = img.convert("L").getextrema()
+    return hi - lo < 12
+
+
+def grab_window(hwnd: int, allow_screen: bool = True):
+    """창 하나의 화면을 PIL 이미지로 (다른 창에 가려져 있어도 그 창만 찍힘). 실패하면 None.
+
+    PrintWindow가 그래픽 가속·창 상태에 따라 **검은 화면**을 돌려줄 때가 있다 (예전 Excel 녹화 사진이 통째로 검게 나온 원인).
+    그러면 ① 다른 방식(flag 0)으로 다시 찍고 ② 그래도 안 되면 allow_screen일 때 그 창이 놓인 화면 영역을 복사한다
+    (사용자가 그 창에서 작업 중이라 앞에 있는 경우).
+    """
+    import win32gui
     set_dpi_aware()
     try:
         left, top, right, bottom = win32gui.GetWindowRect(hwnd)
         w, h = right - left, bottom - top
         if w <= 0 or h <= 0:
             return None
-        hdc = win32gui.GetWindowDC(hwnd)
-        mfc = win32ui.CreateDCFromHandle(hdc)
-        sdc = mfc.CreateCompatibleDC()
-        bmp = win32ui.CreateBitmap()
-        bmp.CreateCompatibleBitmap(mfc, w, h)
-        sdc.SelectObject(bmp)
-        ctypes.windll.user32.PrintWindow(hwnd, sdc.GetSafeHdc(), 2)   # 2 = PW_RENDERFULLCONTENT
-        info = bmp.GetInfo()
-        img = Image.frombuffer("RGB", (info["bmWidth"], info["bmHeight"]), bmp.GetBitmapBits(True),
-                               "raw", "BGRX", 0, 1)
-        win32gui.DeleteObject(bmp.GetHandle())
-        sdc.DeleteDC()
-        mfc.DeleteDC()
-        win32gui.ReleaseDC(hwnd, hdc)
+        img = _print_window(hwnd, w, h, 2)   # 2 = PW_RENDERFULLCONTENT
+        if is_blank(img):
+            img = _print_window(hwnd, w, h, 0)
+        if is_blank(img) and allow_screen and _is_front(hwnd):   # 맨 앞일 때만 — 위에 겹친 다른 창(메신저 등)이 찍히지 않게
+            from PIL import ImageGrab
+            img = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+            return None if is_blank(img) else img   # 화면 영역 그대로라 배율 보정이 필요 없음
+        if is_blank(img):
+            return None
         s = dpi_scale(hwnd)
         if s > 1.01:   # 옛 프로그램: 왼쪽 위에 100% 크기로만 그려짐 → 그 부분만
             img = img.crop((0, 0, max(1, round(w / s)), max(1, round(h / s))))
         return img
     except Exception:
         return None
+
+
+def crop_sheet(img):
+    """Excel 창 사진에서 데이터가 있는 부분만 남긴다 (오른쪽·아래 빈 칸을 잘라 칸이 크게 보이게).
+
+    리본(위쪽 메뉴)은 남기고, 표 영역(창 높이 30%~92%, 좌우 끝 제외)에서 글자(어두운 점)가 있는 가장 오른쪽·아래까지 +여백.
+    판단이 애매하면(창이 작아 리본이 표 영역까지 내려온 경우 등) 거의 자르지 않게 된다 — 최소 절반 크기는 남긴다.
+    """
+    W, H = img.size
+    if W < 400 or H < 300:
+        return img
+    x0, x1, y0, y1 = int(W * 0.03), int(W * 0.96), int(H * 0.30), int(H * 0.92)
+    dark = img.convert("L").crop((x0, y0, x1, y1)).point(lambda v: 255 if v < 110 else 0)
+    box = dark.getbbox()
+    if not box:
+        return img
+    right = min(W, max(x0 + box[2] + int(W * 0.05), int(W * 0.5)))
+    bottom = min(H, max(y0 + box[3] + int(H * 0.06), int(H * 0.5)))
+    return img.crop((0, 0, right, bottom)) if (right < W * 0.95 or bottom < H * 0.95) else img
 
 
 def save_jpeg(img, path: Path, max_width: int = 1600, quality: int = 70) -> None:
@@ -281,12 +348,14 @@ def save_jpeg(img, path: Path, max_width: int = 1600, quality: int = 70) -> None
     img.save(path, "JPEG", quality=quality)
 
 
-def capture_window(hwnd: int, path: Path, max_width: int = 1600, quality: int = 70) -> bool:
-    """창 하나를 캡처해 JPEG로 저장한다 (다른 창에 가려져 있어도 됨)."""
+def capture_window(hwnd: int, path: Path, max_width: int = 1600, quality: int = 70, crop: bool = False) -> bool:
+    """창 하나를 캡처해 JPEG로 저장한다 (다른 창에 가려져 있어도 됨). crop=True: 데이터 부분만 (엑셀 녹화)."""
     img = grab_window(hwnd)
     if img is None:
         return False
     try:
+        if crop:
+            img = crop_sheet(img)
         save_jpeg(img, path, max_width, quality)
         return True
     except Exception:

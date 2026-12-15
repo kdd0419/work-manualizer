@@ -88,14 +88,18 @@ class ExcelRunner:
                     return j
         raise StopRun("excel_not_found", f"'{ws.Name}' 시트의 '{header}' 열")
 
-    def column_values(self, ws, col: int, last: int) -> list:
-        """2행부터 last행까지 한 열의 값."""
+    def column_values(self, ws, col: int, last: int) -> list[set[str]]:
+        """2행부터 last행까지 한 열의 값 — 행마다 '맞춰 볼 글자들'.
+
+        날짜 칸은 '2026-08-24'(지금 녹화 방식)과 '46258'(예전 녹화가 저장한 날짜 일련번호) 둘 다로 맞춘다.
+        """
         if last < 2:
             return []
-        raw = ws.Range(ws.Cells(2, col), ws.Cells(last, col)).Value2
-        if not isinstance(raw, tuple):
-            return [norm(raw)]
-        return [norm(r[0]) for r in raw]
+        rng = ws.Range(ws.Cells(2, col), ws.Cells(last, col))
+        a, b = rng.Value, rng.Value2
+        if not isinstance(a, tuple):
+            a, b = ((a,),), ((b,),)
+        return [{str(norm(x[0])), str(norm(y[0]))} for x, y in zip(a, b)]
 
     def last_rows(self, names) -> dict[str, int]:
         """녹화 때 시트 이름 → 지금 파일의 마지막 데이터 행."""
@@ -203,7 +207,7 @@ class ExcelRunner:
         c = self.col(ws, ex["header"])
         last = sheet_last_row(ws)
         targets = set(_values(value))
-        rows = [i + 2 for i, v in enumerate(self.column_values(ws, c, last)) if str(v) in targets]
+        rows = [i + 2 for i, v in enumerate(self.column_values(ws, c, last)) if v & targets]
         self._delete_rows(ws, rows)
         left = sheet_last_row(ws) - 1
         if self.checks and left <= 0:
@@ -217,7 +221,7 @@ class ExcelRunner:
         c = self.col(ws, ex["key_header"])
         keys = {str(k) for k in ex["keys"]}
         vals = self.column_values(ws, c, sheet_last_row(ws))
-        rows = [i + 2 for i, v in enumerate(vals) if str(v) in keys]
+        rows = [i + 2 for i, v in enumerate(vals) if v & keys]
         if self.checks and not rows:
             raise StopRun("excel_not_found", f"녹화 때 지운 행({ex['key_header']} {len(keys)}개)이 이 파일에 하나도 없음")
         self._delete_rows(ws, rows)
@@ -258,7 +262,7 @@ class ExcelRunner:
         else:
             kc = self.col(ws, scope["header"])
             targets = {str(v) for v in scope["values"]}
-            rows = [i + 2 for i, v in enumerate(self.column_values(ws, kc, last)) if str(v) in targets]
+            rows = [i + 2 for i, v in enumerate(self.column_values(ws, kc, last)) if v & targets]
         if not rows:
             if self.checks:
                 raise StopRun("no_result", f"'{ex['header']}' 열을 채울 행이 0행")
@@ -280,7 +284,7 @@ class ExcelRunner:
         if ex.get("key_header") and ex.get("key") not in (None, ""):
             kc = self.col(ws, ex["key_header"])
             vals = self.column_values(ws, kc, sheet_last_row(ws))
-            hits = [i + 2 for i, v in enumerate(vals) if str(v) == str(ex["key"])]
+            hits = [i + 2 for i, v in enumerate(vals) if str(ex["key"]) in v]
             if not hits:
                 raise StopRun("excel_not_found", f"{ex['key_header']} '{ex['key']}' 행")
             row = hits[0]
@@ -295,6 +299,24 @@ class ExcelRunner:
             cell.Value = value
         self.check_errors(ws)
         return f"{address(cell)} 칸"
+
+    def op_insert_rows(self, ex, value):
+        """녹화 때 중간에 넣은 행: 같은 행 번호 자리에 새 행을 넣고 그 칸들을 채운다 (열은 머리글 이름으로 찾음)."""
+        ws = self.sheet(ex["sheet"])
+        r = int(ex["row"])
+        ws.Rows(r).Insert()
+        for c in ex["cells"]:
+            try:
+                col = self.col(ws, c["header"]) if c.get("header") else c["col"]
+            except StopRun:
+                col = c["col"]
+            cell = ws.Cells(r, col)
+            if str(c["formula"]).startswith("="):
+                cell.FormulaR1C1 = c["r1c1"]
+            else:
+                cell.Value = c["formula"]
+        self.check_errors(ws)
+        return f"{r}행에 넣음"
 
     def op_below(self, ex, value):
         ws = self.sheet(ex["sheet"])
@@ -347,8 +369,15 @@ class ExcelRunner:
 
 def run_excel_macro(macro: dict, macro_path: str | Path, values: dict[str, str], render,
                     headless: bool = False, checks: bool = True,
-                    log: Callable[[str], None] = print) -> dict:
-    """엑셀 매크로를 실행하고 결과 dict를 돌려준다 (웹 매크로와 같은 result.json 형식)."""
+                    log: Callable[[str], None] = print,
+                    resume_from: int | None = None, resume_file: str | None = None) -> dict:
+    """엑셀 매크로를 실행하고 결과 dict를 돌려준다 (웹 매크로와 같은 result.json 형식).
+
+    resume_from/resume_file: 앞 실행이 멈추며 저장한 '_중단' 파일을 열고, 멈췄던 단계부터 이어서 한다
+    (그 앞 단계는 이미 된 것으로 보고 건너뜀).
+    """
+    if resume_file and not Path(resume_file).is_file():
+        raise FileNotFoundError(f"이어서 할 중단 파일이 없습니다: {resume_file}")
     run_dir = new_run_dir(macro["id"])
     result = new_result("macro", str(macro_path), run_dir)
     result["kind"] = "excel"
@@ -366,13 +395,23 @@ def run_excel_macro(macro: dict, macro_path: str | Path, values: dict[str, str],
             value = render(step.get("value", ""), values)
             rec = {"step": n, "action": action, "target": step["target"], "value": value,
                    "status": "성공", "message": ""}
+            if resume_file and resume_from and n < resume_from and step.get("excel", {}).get("op") != "open":
+                rec.update(status="건너뜀", message="앞 실행에서 이미 처리함 (중단 파일에서 이어서)")
+                result["steps"].append(rec)
+                log(f"[{n:02d}] 건너뜀 {action:<5} {step['target']} (앞 실행에서 처리)")
+                continue
+            if step.get("skip") and step.get("excel", {}).get("op") not in ("open", "save"):   # 매크로 고치기에서 건너뛰기
+                rec.update(status="건너뜀", message="매크로 고치기에서 건너뛰도록 설정")
+                result["steps"].append(rec)
+                log(f"[{n:02d}] 건너뜀 {action:<5} {step['target']}")
+                continue
             try:
                 op = step.get("excel", {}).get("op")
                 if op == "open":
-                    src = resolve_file(value)
+                    src = Path(resume_file) if resume_file else resolve_file(value)
                     if src is None:
                         raise StopRun("file_missing", value)
-                    stem = src.stem
+                    stem = src.stem.removesuffix("_중단")
                     work = run_dir / src.name
                     shutil.copy2(src, work)
                     log(f"     원본: {src} (복사본에서 작업)")
@@ -385,8 +424,8 @@ def run_excel_macro(macro: dict, macro_path: str | Path, values: dict[str, str],
                             pass
                     sheets = step["excel"].get("sheets", {})
                     runner = ExcelRunner(xl, wb, next(iter(sheets), ""), checks)
-                    rec["message"] = f"{src.name} 열기"
-                    if checks:
+                    rec["message"] = f"{src.name} 열기" + (f" (중단 파일 — {resume_from}단계부터 이어서)" if resume_file else "")
+                    if checks and not resume_file:   # 중단 파일은 이미 일부 바뀌어 있어 양식 비교를 하지 않음
                         rec["message"] += ", " + runner.check_structure(sheets)
                     rec["message"] = runner.note + rec["message"]
                 elif op == "save":

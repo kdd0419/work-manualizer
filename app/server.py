@@ -13,7 +13,6 @@ import itertools
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -37,6 +36,7 @@ from analyzer.llm_client import model_name  # noqa: E402
 from runner.dates import apply_rule  # noqa: E402
 from app import staff  # noqa: E402
 from runner import login  # noqa: E402
+from recorder import privacy  # noqa: E402
 
 PORT = 8000
 MOCK_URL = "http://localhost:5000"
@@ -55,6 +55,21 @@ CHILD_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.json.ensure_ascii = False
+
+
+@app.after_request
+def _no_stale_ui(resp):
+    """화면 파일은 매번 새것인지 확인하게 한다 (프로그램을 고친 뒤 예전 화면이 남는 문제 방지)."""
+    if request.path == "/" or request.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["X-UI-Version"] = _ui_version()
+    return resp
+
+
+def _ui_version() -> str:
+    """화면 파일(app.js·style.css·index.html)이 바뀐 시각 — 열려 있는 화면이 예전 것인지 알아내는 데 쓴다."""
+    st = Path(app.static_folder)
+    return str(max(int((st / f).stat().st_mtime) for f in ("app.js", "style.css", "index.html")))
 
 # ------------------------------------------------------------------ 가상 업무 시스템
 
@@ -117,9 +132,20 @@ def _run_job(job: dict, cmd: list[str]) -> None:
                 job["duty_dir"] = d.group(1).strip()
             elif m:   # 매크로·AI·묶음 근무 결과 파일 위치 (화면 로그에는 안 보이게)
                 job["result"] = read_json(Path(m.group(1).strip()))
+            elif line.startswith("PAUSED="):   # 매크로가 실패한 단계에서 멈춰 결정을 기다림
+                try:
+                    job["paused"] = json.loads(line[7:])
+                except Exception:
+                    job["paused"] = {"step": "?", "cause": "멈춤"}
+            elif line.startswith("RESUMED="):
+                job["paused"] = None
             elif line:
                 job["log"].append(line)
         job["returncode"] = proc.wait()
+        job["paused"] = None
+        ctl = job.get("meta", {}).get("run_control")
+        if ctl:
+            Path(ctl).unlink(missing_ok=True)
         job["status"] = "done" if job["returncode"] == 0 else "failed"
     except Exception as e:  # 실행 자체가 안 된 경우
         job["log"].append(f"작업 실행 오류: {e}")
@@ -227,7 +253,10 @@ def rec_summary(d: Path) -> dict:
 @app.get("/")
 def index():
     """관리 화면 (한 페이지)."""
-    return send_from_directory(app.static_folder, "index.html")
+    html = (Path(app.static_folder) / "index.html").read_text(encoding="utf-8")
+    v = _ui_version()   # 화면 파일 주소에 버전을 붙여 예전 파일을 쓰지 않게
+    html = html.replace('/static/app.js"', f'/static/app.js?v={v}"').replace('/static/style.css"', f'/static/style.css?v={v}"')
+    return html
 
 
 @app.get("/files/<area>/<path:sub>")
@@ -490,7 +519,21 @@ def _lib_call(fn, *args):
 @app.get("/api/library")
 def library_items():
     from app import library
-    return jsonify({**library.items(request.args.get("q", "")), "last_replace": library.last_replace()})
+    return jsonify({**library.items(request.args.get("q", "")), "last_replace": library.last_replace(),
+                    "last_delete": library.last_delete()})
+
+
+@app.post("/api/library/delete")
+def library_delete():
+    from app import library
+    b = request.json or {}
+    return _lib_call(library.delete_items, [str(x) for x in b.get("rids", [])], str(b.get("mode", "manual")))
+
+
+@app.post("/api/library/delete/undo")
+def library_delete_undo():
+    from app import library
+    return _lib_call(library.undo_delete)
 
 
 @app.post("/api/library/departments")
@@ -713,6 +756,10 @@ def manual_pdf_html(rid: str, md: str) -> tuple[str, str]:
     """PDF용 HTML (스크린샷은 파일 안에 넣어 따로 불러올 필요 없게). (HTML, 제목)"""
     import base64
     import html as htmllib
+    # 🔒 반출용: 개인정보 글자는 '홍*동' 모양으로, 사진은 사용자가 칠한 상자로 가린다 (원본은 그대로)
+    rdir = rec_dir_of(rid)
+    md = privacy.mask_manual(rdir, md)
+    boxes = privacy.load_settings(rdir)["boxes"]
     m = re.search(r"(?m)^# (.+)$", md)
     title = m.group(1).strip() if m else rid
     body = markdown.markdown(fix_josa(md), extensions=["tables", "sane_lists"], lazy_ol=False)
@@ -722,7 +769,10 @@ def manual_pdf_html(rid: str, md: str) -> tuple[str, str]:
         if RECORDINGS_DIR.resolve() not in p.parents or not p.exists():
             return 'src=""'
         mime = IMAGE_EXTS.get(p.suffix.lower(), "image/jpeg")
-        return f'src="data:{mime};base64,{base64.b64encode(p.read_bytes()).decode()}"'
+        data = p.read_bytes()
+        if boxes.get(mt.group(1)):
+            data, mime = privacy.mask_bytes(data, boxes[mt.group(1)]), "image/jpeg"
+        return f'src="data:{mime};base64,{base64.b64encode(data).decode()}"'
     body = re.sub(r'src="\.\./recordings/([^"]+)"', embed, body)
     doc = (f"<!doctype html><html lang='ko'><head><meta charset='utf-8'><title>{htmllib.escape(title)}</title>"
            f"<style>{PDF_CSS}</style></head><body>{body}</body></html>")
@@ -746,6 +796,32 @@ def render_pdf(doc: str) -> bytes:
             browser.close()
 
 
+@app.get("/api/manuals/<rid>/privacy")
+def manual_privacy(rid: str):
+    """🔒 반출 전 가리기 확인: 매뉴얼에 쓰인 사진 목록, 저장된 상자, 가릴 글자 후보."""
+    rdir = rec_dir_of(rid)
+    p = MANUALS_DIR / f"{rid}.md"
+    if not p.exists():
+        abort(404)
+    md = p.read_text(encoding="utf-8")
+    st = privacy.load_settings(rdir)
+    imgs = list(dict.fromkeys(re.findall(r"\]\(\.\./recordings/([^)\s]+)\)", md)))
+    try:
+        meta = json.loads((rdir / "events.json").read_text(encoding="utf-8"))
+        meta = meta if isinstance(meta, dict) else {}
+    except Exception:
+        meta = {}
+    cands = [c | {"on": c["text"] not in set(st["skip"])} for c in privacy.candidates(rdir, md)]
+    return jsonify(images=[{"key": k, "url": f"/files/recordings/{k}"} for k in imgs], boxes=st["boxes"], words=st["words"],
+                   candidates=cands, auto_masked=meta.get("pii_masked"), auto_mask=meta.get("pii_mask"))
+
+
+@app.put("/api/manuals/<rid>/privacy")
+def manual_privacy_save(rid: str):
+    """가리기 설정 저장 (사진 상자 0~1 비율, 해제한 후보, 더 가릴 낱말)."""
+    return jsonify(privacy.save_settings(rec_dir_of(rid), request.json or {}))
+
+
 @app.get("/api/manuals/<rid>/pdf")
 def manual_pdf(rid: str):
     """매뉴얼 PDF 다운로드 (스크린샷 포함, 쪽 번호)."""
@@ -761,55 +837,6 @@ def manual_pdf(rid: str):
     name = re.sub(r'[\\/:*?"<>|]+', "_", title).strip() or rid
     return send_file(io.BytesIO(pdf), mimetype="application/pdf", as_attachment=True,
                      download_name=f"{name}_매뉴얼.pdf")
-
-
-@app.get("/api/manuals/<rid>/export")
-def manual_export(rid: str):
-    """📦 공유용 내보내기: 부서 매뉴얼 포털에 올릴 매뉴얼 묶음 (zip).
-
-    manifest.json(형식·제목·종류) + manual.md(사진 주소를 묶음 안 images/로 바꿈) + images/ + manual.pdf
-    녹화 원본·매크로·판단 기준 질문 기록·AI 대화는 넣지 않는다 (매뉴얼에 적힌 내용만).
-    """
-    import zipfile
-    d = rec_dir_of(rid)
-    p = MANUALS_DIR / f"{rid}.md"
-    if not p.exists():
-        return jsonify(error="먼저 매뉴얼을 만드세요."), 404
-    md = fix_josa(p.read_text(encoding="utf-8"))
-    ev = read_json(d / "events.json")
-    m = re.search(r"(?m)^# (.+)$", md)
-    title = m.group(1).strip() if m else ev.get("name", rid)
-    images: dict[str, Path] = {}
-
-    def swap(mt: re.Match) -> str:
-        sub = mt.group(1)
-        src = (d / sub).resolve()
-        if d.resolve() not in src.parents or not src.exists():
-            return mt.group(0)
-        name = "images/" + sub.replace("\\", "/")
-        images[name] = src
-        return f"]({name})"
-    out_md = re.sub(rf"\]\(\.\./recordings/{re.escape(rid)}/([^)]+)\)", swap, md)
-    try:
-        pdf = render_pdf(manual_pdf_html(rid, md)[0])
-    except Exception:
-        pdf = None   # PDF를 못 만들어도 묶음은 내보낸다 (포털에서 다시 만들 수 있음)
-    manifest = {"format": "ai-manual-package", "version": 1, "title": title, "name": ev.get("name", ""),
-                "kind": ev.get("kind", "web"), "source": ev.get("source_file") or ev.get("start_url", ""),
-                "steps": len(re.findall(r"(?m)^\d+\. ", md.split("## 처리 순서", 1)[-1].split("\n## ", 1)[0])) if "## 처리 순서" in md else 0,
-                "images": len(images), "has_pdf": pdf is not None,
-                "exported_at": datetime.now().isoformat(timespec="seconds"), "exported_from": "AI 업무 도우미"}
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        z.writestr("manual.md", out_md)
-        for name, src in images.items():
-            z.write(src, name)
-        if pdf:
-            z.writestr("manual.pdf", pdf)
-    buf.seek(0)
-    safe = re.sub(r'[\\/:*?"<>|]+', "_", title).strip() or rid
-    return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=f"{safe}_공유용.zip")
 
 
 # ------------------------------------------------------------------ API: 부서 매뉴얼 포털 (별도 서비스) 주소
@@ -873,7 +900,85 @@ def macro_detail(mid: str):
             v["default"], v["saved"] = "", login.has_cred(v["domain"])
             continue
         v["default"] = apply_rule(v["default_rule"], v["recorded_value"])
+    from app import macro_edit
+    m["history"] = macro_edit.history_count(mid)
+    m["rule_options"] = macro_edit.rule_options()
     return jsonify(m)
+
+
+@app.get("/api/manuals/<rid>/criteria-items")
+def criteria_items(rid: str):
+    """📋 판단 기준 목록 + 연결할 수 있는 매크로 단계."""
+    from app import criteria
+    try:
+        return jsonify(criteria.load(rid))
+    except criteria.CriteriaError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.put("/api/manuals/<rid>/criteria-items")
+def criteria_items_save(rid: str):
+    """판단 기준 저장 → 연결한 매크로 단계에 반영 → 매뉴얼 '처리 순서'·'판단 기준'을 맞춤."""
+    from app import criteria
+    try:
+        r = criteria.save(rid, (request.json or {}).get("items", []))
+    except criteria.CriteriaError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(ok=True, **r, manual=manual_payload(rid))
+
+
+@app.put("/api/macros/<mid>")
+def macro_save_edit(mid: str):
+    """✏️ 매크로 고치기 저장 (AI 없이 직접). 고치기 전 매크로는 보관."""
+    from app import macro_edit
+    try:
+        return jsonify(ok=True, **macro_edit.apply_edit(mid, request.json or {}))
+    except macro_edit.EditError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.get("/api/macros/<mid>/vars")
+def macro_vars(mid: str):
+    """🔧 변수 고치기 화면: 변수/고정을 정할 수 있는 단계 + 지금 구성."""
+    from app import macro_edit, var_edit
+    try:
+        return jsonify(var_edit.view(mid))
+    except macro_edit.EditError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.put("/api/macros/<mid>/vars")
+def macro_vars_save(mid: str):
+    """변수 구성 저장 (직접 고치기 또는 AI 변경안 적용). 저장 전 매크로는 보관."""
+    from app import macro_edit, var_edit
+    b = request.json or {}
+    try:
+        return jsonify(ok=True, **var_edit.apply(mid, b.get("plan") or {}, b.get("note", "")))
+    except macro_edit.EditError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.post("/api/macros/<mid>/vars/ai")
+def macro_vars_ai(mid: str):
+    """💬 AI에게 말해서 변수 고치기: 변경안만 만든다 (저장은 확인 후 PUT)."""
+    from analyzer.llm_client import LLMError
+    from app import macro_edit, var_edit
+    try:
+        return jsonify(var_edit.ai_propose(mid, (request.json or {}).get("request", "")))
+    except macro_edit.EditError as e:
+        return jsonify(error=str(e)), 400
+    except LLMError as e:
+        return jsonify(error=f"AI 연결 문제로 변경안을 만들지 못했습니다: {e} — '✏️ 직접 고치기'로 고칠 수 있습니다."), 503
+
+
+@app.post("/api/macros/<mid>/undo")
+def macro_undo(mid: str):
+    from app import macro_edit
+    try:
+        macro_edit.undo(mid)
+        return jsonify(ok=True)
+    except macro_edit.EditError as e:
+        return jsonify(error=str(e)), 400
 
 
 # ------------------------------------------------------------------ API: AI 직원 현황판
@@ -898,32 +1003,56 @@ def _macro_exists(mid: str) -> bool:
 _staff_lock = threading.Lock()
 
 
+def _macro_resources(m: dict) -> set[str]:
+    """매크로 하나가 동시에 쓰면 안 되는 자원: Excel(한 번에 하나) · 창 매크로는 그 프로그램(프로그램마다 하나)
+    · AI가 만든 웹 업무의 사이트 저장 공간(사이트마다 하나).
+    창 매크로의 실제 마우스·키보드 단계는 실행기(runner.window_macro.input_turn)가 단계마다 차례를 지킨다."""
+    if m.get("kind") == "excel":
+        return {"excel"}
+    if m.get("kind") == "window":
+        return {"app:" + (m.get("app") or "?").lower()}
+    if m.get("source") == "agent" and login.needs_profile(m):   # 로그인 저장 공간을 쓰는 업무만 (공개 화면은 동시에)
+        return {"site:" + login.domain_of(m.get("start_url") or "")}
+    return set()
+
+
+def _resource_label(r: str) -> str:
+    return ("Excel" if r == "excel" else f"{r.removeprefix('app:')} 프로그램" if r.startswith("app:")
+            else r.removeprefix("site:") + " 사이트")
+
+
 def _duty_resources(duty: dict) -> set[str]:
-    """동시에 쓰면 안 되는 자원: Excel(한 번에 하나) · AI가 만든 웹 업무의 사이트 저장 공간(사이트마다 하나)."""
+    """업무 묶음이 쓰는 자원 (개별 업무 매크로들의 합)."""
     res = set()
     for st in duty["steps"]:
         if st["type"] != "run":
             continue
         try:
-            m = read_json(macro_path_of(st["macro"]))
+            res |= _macro_resources(read_json(macro_path_of(st["macro"])))
         except Exception:
             continue
-        if m.get("kind") == "excel":
-            res.add("excel")
-        elif m.get("source") == "agent":
-            res.add("site:" + login.domain_of(m.get("start_url") or ""))
     return res
 
 
 def _busy_resources(exclude: str = "") -> dict[str, str]:
-    """지금 근무 중인 직원이 쓰는 자원 → 직원 이름."""
+    """지금 쓰이고 있는 자원 → 누가 (근무 중인 직원 이름 또는 '직접 실행')."""
     out = {}
     for x in staff.all_staff():
         if x["id"] == exclude or x["status"] not in ("working", "asking", "approved"):
             continue
         for r in (x.get("task") or {}).get("resources", []):
-            out[r] = x["name"]
+            out[r] = x["name"] + " 직원"
+    for j in list(_jobs.values()):   # 사용자가 직접 실행한 매크로·말로 고치기 시험 실행·업무 연결
+        if j["status"] == "running":
+            for r in j.get("meta", {}).get("resources", []):
+                out.setdefault(r, "직접 실행한 매크로")
     return out
+
+
+def _resource_clash(need: set[str]) -> str:
+    """need 중 이미 쓰이는 자원 설명 (없으면 '')."""
+    busy = _busy_resources()
+    return ", ".join(f"{_resource_label(r)}({busy[r]} 사용 중)" for r in sorted(need) if r in busy)
 
 
 def _start_staff(sid: str) -> dict:
@@ -933,7 +1062,7 @@ def _start_staff(sid: str) -> dict:
         duty = staff.duty_of(s, s["task"]["duty"])
         need = _duty_resources(duty)
         busy = _busy_resources(exclude=sid)
-        clash = [f"{'Excel' if r == 'excel' else r.removeprefix('site:') + ' 사이트'}({busy[r]} 근무 중)" for r in need if r in busy]
+        clash = [f"{_resource_label(r)}({busy[r]} 사용 중)" for r in sorted(need) if r in busy]
         if clash:
             return staff.mark_queued(sid, ", ".join(clash))
         s["task"]["resources"] = sorted(need)
@@ -1115,7 +1244,30 @@ def staff_duty_schedule(sid: str, did: str):
     return jsonify(_staff_view(staff.set_schedule(sid, did, (request.json or {}).get("schedule") or {})))
 
 
-def _auto_assign(s: dict, duty: dict) -> str:
+@app.put("/api/staff/<sid>/duties/<did>/after")
+def staff_duty_after(sid: str, did: str):
+    """🔗 앞 직원이 끝나면 이어서 근무: {on, staff: [직원 id]} — 고른 직원들이 모두 근무를 마치면 이 묶음을 지시."""
+    return jsonify(_staff_view(staff.set_after(sid, did, (request.json or {}).get("after") or {})))
+
+
+@app.post("/api/staff/<sid>/auto-assign")
+def staff_auto_assign(sid: str):
+    """다른 직원의 근무(📥 결과 받기)가 요청: 이 직원의 업무 묶음을 기본값으로 지금 지시. 이미 근무·대기 중이면 그대로."""
+    b = request.json or {}
+    s = staff.sync(staff.load(sid), _jobs)
+    if s["status"] in ("working", "asking", "pending", "queued", "approved"):
+        return jsonify(message="이미 근무 중이거나 대기 중이라 끝나기를 기다립니다.")
+    did = str(b.get("duty") or "") or (s["duties"][0]["id"] if s["duties"] else "")
+    d = next((x for x in s["duties"] if x["id"] == did), None)
+    if not d:
+        return jsonify(error="그 업무 묶음이 없습니다."), 400
+    try:
+        return jsonify(message=_auto_assign(s, d, str(b.get("why") or "📥 결과 요청")[:60]))
+    except staff.StaffError as e:
+        return jsonify(error=str(e)), 400
+
+
+def _auto_assign(s: dict, duty: dict, why: str = "") -> str:
     """예약 시각이 된 업무 묶음을 기본값으로 지시 (결재 방식은 직원 설정대로). 결과 문장을 돌려줌."""
     form = staff_duty_form(s["id"], duty["id"]).get_json()
     values, shown = {}, {}
@@ -1124,33 +1276,49 @@ def _auto_assign(s: dict, duty: dict) -> str:
         for v in r["variables"]:
             if v.get("type") == "login":
                 if not v.get("saved"):
-                    return f"'{r['name']}'의 로그인 정보가 저장되어 있지 않아 예약 근무를 시작하지 못했습니다."
+                    return f"'{r['name']}'의 로그인 정보가 저장되어 있지 않아 자동 근무를 시작하지 못했습니다."
                 continue
             if v.get("secret"):
-                return f"'{r['name']}'에 매번 입력하는 값({v['name']})이 있어 예약 근무를 시작하지 못했습니다."
+                return f"'{r['name']}'에 매번 입력하는 값({v['name']})이 있어 자동 근무를 시작하지 못했습니다."
             if not str(v.get("default") or "").strip():
-                return f"'{r['name']}'의 '{v['name']}' 값을 정할 수 없어 예약 근무를 시작하지 못했습니다."
+                return f"'{r['name']}'의 '{v['name']}' 값을 정할 수 없어 자동 근무를 시작하지 못했습니다."
             vals[v["name"]] = str(v["default"])
             shown[v["name"]] = str(v["default"])
         values[r["step"]] = vals
     sc = duty.get("schedule") or {}
-    _, start_now = staff.assign(s["id"], duty["id"], values, shown, {}, f"⏰ 예약 근무 ({staff.schedule_text(sc)})", by="예약")
+    note = why or f"⏰ 예약 근무 ({staff.schedule_text(sc)})"
+    _, start_now = staff.assign(s["id"], duty["id"], values, shown, {}, note, by="예약" if not why else "이어서")
     if start_now:
         _start_staff(s["id"])
-        return "예약 근무를 시작했습니다."
-    return "예약 근무 결재를 올렸습니다."
+        return "근무를 시작했습니다."
+    return "근무 결재를 올렸습니다."
 
 
 def _scheduler_loop() -> None:
-    """30초마다: ① 예약 시각이 된 업무 묶음 지시 ② 순서를 기다리는 직원 중 자원이 빈 사람 시작."""
+    """30초마다: ① 예약 시각이 된 업무 묶음 지시 ①-2 앞 직원들이 끝난 묶음 이어서 지시 ② 순서를 기다리는 직원 중 자원이 빈 사람 시작."""
     while True:
         try:
             now = datetime.now()
-            for s in staff.all_staff():
-                s = staff.sync(s, _jobs)
+            everyone = {x["id"]: staff.sync(x, _jobs) for x in staff.all_staff()}
+            for s in everyone.values():
                 if s["status"] in ("working", "asking", "pending", "queued", "approved"):
                     continue
                 for d in s["duties"]:
+                    if staff.after_due(d, everyone):   # 🔗 앞 직원들이 모두 근무를 마침
+                        names = ", ".join(everyone[x]["name"] for x in d["after"]["staff"] if x in everyone)
+                        staff.mark_after_done(s["id"], d["id"])
+                        try:
+                            msg = _auto_assign(s, d, f"🔗 {names} 근무가 끝나 이어서")
+                        except Exception as e:
+                            msg = f"이어서 근무 오류: {str(e)[:120]}"
+                        if "못했습니다" in msg or "오류" in msg:
+                            x = staff.load(s["id"])
+                            x["task"] = {"duty_name": d["name"], "note": "🔗 이어서 근무"}
+                            staff._add_history(x, "failed", msg, {})
+                            x["task"], x["status"] = None, "failed"
+                            staff.save(x)
+                        print(f"[이어서] {s['name']} · {d['name']}: {msg}", flush=True)
+                        break
                     if staff.is_due(d.get("schedule") or {}, now):
                         try:
                             msg = _auto_assign(s, d)
@@ -1255,7 +1423,7 @@ def talk_hire():
     s = staff.hire(b.get("name", ""), b.get("avatar", ""), b.get("role", "") or title, duty,
                    b.get("confirm_daily", True), b.get("ask_each_time", False))
     s["task"] = {"duty_name": title, "note": "첫 근무 (교육)", "plan": {"values": {}}}
-    staff._add_history(s, "done", f"말로 받은 업무를 직접 해 보고 팀장 확인을 받아 고용되었습니다.",
+    staff._add_history(s, "done", "말로 받은 업무를 직접 해 보고 팀장 확인을 받아 고용되었습니다.",
                        {"run": rd.name, "files": [f"{rd.name}/{f}" for f in out.get("outputs", [])]})
     s["task"] = None
     staff.save(s)
@@ -1373,76 +1541,61 @@ def ai_test():
     return jsonify(ok=True, model=llm.last_model(), text=text.strip()[:100], seconds=round(time.time() - t, 1))
 
 
-# ------------------------------------------------------------------ API: 녹화 없이 AI로 매뉴얼 만들기
+# ------------------------------------------------------------------ API: 📚 매뉴얼 배경지식 (AI에게 미리 알려 줄 내용)
 
-AI_MANUAL_UP = UPLOADS_DIR / "_ai_manual"
-AI_MANUAL_EXT = {".txt", ".md", ".csv", ".xlsx", ".xlsm", ".docx", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
-
-
-def _ai_manual_refs(b: dict) -> tuple[list[Path], str, list[Path]]:
-    """요청의 참고 자료 (올린 파일 묶음 token + 붙여 넣은 글) → (파일들, AI에게 줄 글, 이미지들)."""
-    from analyzer import ai_manual
-    tok = str(b.get("token") or "")
-    files = []
-    if tok:
-        if not re.fullmatch(r"[0-9a-f]{16}", tok):
-            raise staff.StaffError("참고 파일 묶음을 찾지 못했습니다.")
-        files = sorted((AI_MANUAL_UP / tok).glob("*")) if (AI_MANUAL_UP / tok).exists() else []
-    text, images = ai_manual.reference(files, str(b.get("pasted") or ""))
-    return files, text, images
+@app.get("/api/manual-guide")
+def manual_guide_get():
+    from analyzer import manual_guide
+    return jsonify(manual_guide.load())
 
 
-@app.post("/api/ai-manual/files")
-def ai_manual_files():
-    """참고 파일 올리기 (여러 개). 돌려준 token으로 되묻기·작성에 쓴다."""
-    import secrets as _s
-    tok = _s.token_hex(8)
-    d = AI_MANUAL_UP / tok
-    d.mkdir(parents=True, exist_ok=True)
-    names = []
-    for f in request.files.getlist("files")[:10]:
-        name = Path(f.filename or "").name
-        if Path(name).suffix.lower() not in AI_MANUAL_EXT:
-            continue
-        safe = re.sub(r'[\\/:*?"<>|]+', "_", name)[:80]
-        f.save(d / safe)
-        names.append(safe)
-    return jsonify(token=tok, files=names)
+@app.put("/api/manual-guide")
+def manual_guide_put():
+    from analyzer import manual_guide
+    return jsonify(manual_guide.save(request.json or {}))
 
 
-@app.post("/api/ai-manual/clarify")
-def ai_manual_clarify():
-    """매뉴얼 쓰기 전에 애매한 부분 되묻기."""
-    from analyzer import ai_manual
-    b = request.json or {}
-    title, desc = str(b.get("title", "")).strip()[:40], str(b.get("description", "")).strip()[:4000]
-    if not title or len(desc) < 5:
-        raise staff.StaffError("매뉴얼 이름과 업무 설명을 넣어 주세요.")
-    if not ai_ready():
-        raise staff.StaffError("AI가 연결되어 있지 않아 쓸 수 없습니다. .env에 AI 설정을 넣으세요.")
-    _, text, images = _ai_manual_refs(b)
-    try:
-        return jsonify(ai_manual.clarify(title, desc, text, images))
-    except llm.LLMError as e:
-        raise staff.StaffError(f"AI가 답하지 못했습니다: {str(e).splitlines()[0][:200]}")
+@app.post("/api/manual-guide/files")
+def manual_guide_files():
+    """참고 파일 올리기 (txt·md·csv·엑셀·워드·PDF, 최대 10개)."""
+    from analyzer import manual_guide
+    manual_guide.add_files(request.files.getlist("files"))
+    return jsonify(manual_guide.load())
 
 
-@app.post("/api/ai-manual/create")
-def ai_manual_create():
-    """매뉴얼 작성 → 매뉴얼 탭에서 고치기·검토·물어보기·PDF 가능."""
-    from analyzer import ai_manual
-    b = request.json or {}
-    title, desc = str(b.get("title", "")).strip()[:40], str(b.get("description", "")).strip()[:4000]
-    if not title or len(desc) < 5:
-        raise staff.StaffError("매뉴얼 이름과 업무 설명을 넣어 주세요.")
-    files, text, images = _ai_manual_refs(b)
-    try:
-        rid = ai_manual.create(title, desc, [a for a in (b.get("answers") or []) if isinstance(a, dict)], text, files, images)
-    except llm.LLMError as e:
-        raise staff.StaffError(f"AI가 매뉴얼을 쓰지 못했습니다: {str(e).splitlines()[0][:200]}")
-    if b.get("token") and re.fullmatch(r"[0-9a-f]{16}", str(b["token"])):
-        shutil.rmtree(AI_MANUAL_UP / str(b["token"]), ignore_errors=True)   # 참고 파일 임시 보관 정리
-    return jsonify(id=rid)
+@app.delete("/api/manual-guide/files/<name>")
+def manual_guide_file_del(name: str):
+    from analyzer import manual_guide
+    manual_guide.remove_file(name)
+    return jsonify(manual_guide.load())
+
+
+@app.get("/api/manual-guide/preview")
+def manual_guide_preview():
+    """AI에게 실제로 전달될 배경지식 글 (확인용)."""
+    from analyzer import manual_guide
+    rid = request.args.get("rid", "")
+    return jsonify(text=manual_guide.prompt_block(rid if rid and _rec_ok(rid) else ""))
+
+
+@app.get("/api/recordings/<rid>/brief")
+def manual_brief_get(rid: str):
+    from analyzer import manual_guide
+    rec_dir_of(rid)
+    return jsonify(text=manual_guide.brief(rid))
+
+
+@app.put("/api/recordings/<rid>/brief")
+def manual_brief_put(rid: str):
+    """이번 매뉴얼에만 AI에게 줄 내용 (매뉴얼을 다시 만들 때도 쓰임)."""
+    from analyzer import manual_guide
+    rec_dir_of(rid)
+    manual_guide.save_brief(rid, str((request.json or {}).get("text", "")))
+    return jsonify(ok=True)
+
+
+def _rec_ok(rid: str) -> bool:
+    return bool(re.fullmatch(r"[^/\\]+", rid)) and ".." not in rid and (RECORDINGS_DIR / rid / "events.json").exists()
 
 
 @app.post("/api/duty/plan")
@@ -1485,6 +1638,46 @@ def login_forget():
     """저장한 로그인 정보(Windows 자격 증명 관리자) 지우기."""
     dom = str((request.json or {}).get("domain", "")).strip()
     return jsonify(ok=login.delete_cred(dom) if dom else False)
+
+
+@app.get("/api/talk/recent")
+def talk_recent():
+    """최근 AI 직원 첫 근무 결과 5개 (창을 닫거나 새로고침해도 다시 볼 수 있게)."""
+    out = []
+    for d in sorted(RUNS_DIR.glob("agent_*"), key=lambda p: p.name, reverse=True)[:5]:
+        try:
+            r = read_json(d / "agent_result.json")
+        except Exception:
+            continue
+        out.append({"run": d.name, "status": r.get("status"), "goal": str(r.get("goal", ""))[:80],
+                    "time": datetime.fromtimestamp((d / "agent_result.json").stat().st_mtime).strftime("%m-%d %H:%M")})
+    return jsonify(out)
+
+
+@app.get("/api/talk/recent/<run>")
+def talk_recent_one(run: str):
+    """지난 첫 근무 결과 하나 (결과 화면을 다시 그릴 때)."""
+    if not re.fullmatch(r"agent_[0-9_]+", run) or not (RUNS_DIR / run / "agent_result.json").exists():
+        abort(404)
+    return jsonify(read_json(RUNS_DIR / run / "agent_result.json"))
+
+
+@app.get("/api/safety/view")
+def safety_view_list():
+    """'조회 화면 허용'을 켠 사이트 목록."""
+    from runner import safety
+    return jsonify(domains=safety.view_allowed())
+
+
+@app.post("/api/safety/view")
+def safety_view_set():
+    """사이트의 '조회 화면 허용' 켜기·끄기 (팀장이 직접 누를 때만). 거래 단추·입력은 켜도 계속 막힌다."""
+    from runner import safety
+    b = request.json or {}
+    try:
+        return jsonify(domains=safety.set_view_allowed(str(b.get("domain", "")).strip(), bool(b.get("on"))))
+    except ValueError as e:
+        raise staff.StaffError(str(e))
 
 
 @app.get("/api/staff/<sid>/manual")
@@ -1603,6 +1796,8 @@ def create_job():
             cmd = [PY, "-m", "recorder.window_record", "--hwnd", str(hwnd), "--name", name, "--control", str(ctl)]
             if body.get("keep_values"):
                 cmd.append("--keep-values")
+            if body.get("mask") is False:   # 🔒 사진 속 개인정보 자동 가리기 (기본 켬)
+                cmd.append("--no-mask")
         elif body.get("source") == "excel":
             if not excel_installed():
                 return jsonify(error="이 PC에 Microsoft Excel이 없어 엑셀 녹화를 할 수 없습니다."), 400
@@ -1613,6 +1808,8 @@ def create_job():
             if url.startswith(MOCK_URL) and not mock_alive():
                 start_mock()
             cmd = [PY, "-m", "recorder.record", "--url", url, "--name", name]
+            if body.get("mask") is False:
+                cmd.append("--no-mask")
     elif kind in ("interpret", "macro", "questions", "manual"):
         rid = str(body.get("rid", ""))
         rec_dir_of(rid)
@@ -1621,6 +1818,10 @@ def create_job():
         cmd = [PY, "-m", module, rid, *no_ai]
     elif kind == "run":
         path = macro_path_of(str(body.get("mid", "")))
+        need = _macro_resources(read_json(path))
+        if _resource_clash(need):
+            return jsonify(error=f"지금은 실행할 수 없습니다: {_resource_clash(need)}. 끝난 뒤 다시 실행하세요."), 409
+        extra_meta["resources"] = sorted(need)
         cmd = [PY, "-m", "runner.macro", str(path), "--yes"]
         for k, v in (body.get("values") or {}).items():
             cmd += ["--var", f"{k}={v}"]
@@ -1633,8 +1834,19 @@ def create_job():
         if read_json(path).get("kind") == "excel":
             if not excel_installed():
                 return jsonify(error="이 PC에 Microsoft Excel이 없어 엑셀 매크로를 실행할 수 없습니다."), 400
-        elif uses_mock(path):
-            start_mock()
+            if body.get("resume_from"):   # 멈췄던 단계부터 '_중단' 파일로 이어서
+                rf = (ROOT / str(body.get("resume_file", ""))).resolve()
+                if RUNS_DIR.resolve() not in rf.parents or not rf.is_file() or not rf.stem.endswith("_중단"):
+                    return jsonify(error="이어서 할 중단 파일을 찾을 수 없습니다."), 400
+                cmd += ["--resume-from", str(int(body["resume_from"])), "--resume-file", str(rf)]
+        else:   # 웹·창 매크로: 실패하면 창을 열어 둔 채 결정(다시 시도·건너뛰기·끝내기)을 기다림
+            RUNS_DIR.mkdir(exist_ok=True)
+            ctl = RUNS_DIR / f"_runctl_{time.time_ns()}.json"
+            ctl.write_text(json.dumps({"decision": ""}), encoding="utf-8")
+            extra_meta["run_control"] = str(ctl)
+            cmd += ["--control", str(ctl)]
+            if uses_mock(path):
+                start_mock()
     elif kind == "edit":
         rid = str(body.get("rid", ""))
         rec_dir_of(rid)
@@ -1643,6 +1855,11 @@ def create_job():
             return jsonify(error="무엇을 바꿀지 입력하세요."), 400
         if not ai_ready():
             return jsonify(error="말로 고치기는 AI가 필요합니다. .env에 AI 키(또는 사내 AI 주소)를 넣으세요."), 400
+        mp = MACROS_DIR / f"{rid}.json"
+        need = _macro_resources(read_json(mp)) if mp.exists() else set()
+        if _resource_clash(need):   # 변경안을 만들며 시험 실행을 하므로
+            return jsonify(error=f"지금은 시험 실행을 할 수 없습니다: {_resource_clash(need)}. 끝난 뒤 다시 하세요."), 409
+        extra_meta["resources"] = sorted(need)
         RUNS_DIR.mkdir(exist_ok=True)
         stamp = int(time.time() * 1000)
         rfile, vfile = RUNS_DIR / f"_edit_req_{stamp}.json", RUNS_DIR / f"_edit_values_{stamp}.json"
@@ -1660,8 +1877,11 @@ def create_job():
         RUNS_DIR.mkdir(exist_ok=True)
         gfile = RUNS_DIR / f"_agent_goal_{int(time.time() * 1000)}.txt"
         gfile.write_text(goal[:4000], encoding="utf-8")
-        steps = max(5, min(40, int(body.get("max_steps") or 25)))
+        steps = max(5, min(40, int(body.get("max_steps") or 40)))
         cmd = [PY, "-m", "runner.agent", "--goal-file", str(gfile), "--url", url, "--max-steps", str(steps)]
+        prev = [str(x) for x in (body.get("prev_runs") or []) if re.fullmatch(r"agent_[0-9_]+", str(x))][-5:]
+        if prev:   # 같은 업무를 다시 시도: 앞선 시도를 대안 분석에 넘긴다
+            cmd += ["--prev", ",".join(prev)]
         lg = body.get("login") or {}
         if lg.get("user") and lg.get("password"):   # AI 직원이 요청한 로그인 정보
             if lg.get("save") and lg.get("domain"):
@@ -1680,6 +1900,13 @@ def create_job():
     elif kind == "chain":
         path = chain_path_of(str(body.get("cid", "")))
         chain = read_json(path)
+        need = set()
+        for s in chain["steps"]:
+            if (MACROS_DIR / f"{s['macro']}.json").exists():
+                need |= _macro_resources(read_json(MACROS_DIR / f"{s['macro']}.json"))
+        if _resource_clash(need):
+            return jsonify(error=f"지금은 실행할 수 없습니다: {_resource_clash(need)}. 끝난 뒤 다시 실행하세요."), 409
+        extra_meta["resources"] = sorted(need)
         # 단계별 변수 값은 명령줄 대신 임시 파일로 넘긴다 (비밀번호가 프로세스 목록에 보이지 않게, 실행기가 읽고 지움)
         RUNS_DIR.mkdir(exist_ok=True)
         vfile = RUNS_DIR / f"_chain_values_{int(time.time() * 1000)}.json"
@@ -1739,7 +1966,29 @@ def job_status(jid: str):
     job = _jobs.get(jid)
     if not job:
         abort(404)
-    return jsonify({k: job[k] for k in ("id", "kind", "status", "log", "result", "returncode")})
+    return jsonify({**{k: job[k] for k in ("id", "kind", "status", "log", "result", "returncode")}, "paused": job.get("paused")})
+
+
+@app.get("/api/jobs-running")
+def jobs_running():
+    """진행 중인 매크로 실행 (화면을 새로 고쳐도 '멈춤 — 결정 대기'를 다시 이어 받으려고)."""
+    return jsonify([{"id": j["id"], "mid": j.get("meta", {}).get("mid", ""), "paused": j.get("paused")}
+                    for j in _jobs.values() if j["kind"] == "run" and j["status"] == "running"])
+
+
+@app.post("/api/jobs/<jid>/decide")
+def job_decide(jid: str):
+    """매크로가 실패한 단계에서 멈춰 있을 때: retry(같은 단계 다시) · skip(건너뛰고 계속) · stop(끝내기)."""
+    job = _jobs.get(jid)
+    ctl = (job or {}).get("meta", {}).get("run_control")
+    if not job or not ctl or job["status"] != "running" or not job.get("paused"):
+        return jsonify(error="결정을 기다리는 매크로 실행이 없습니다."), 400
+    action = (request.json or {}).get("action")
+    if action not in ("retry", "skip", "stop"):
+        return jsonify(error="알 수 없는 결정입니다."), 400
+    Path(ctl).write_text(json.dumps({"decision": action}), encoding="utf-8")
+    job["paused"] = None
+    return jsonify(ok=True)
 
 
 @app.errorhandler(400)

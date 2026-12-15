@@ -3,7 +3,7 @@
 #   - python\   : 설치가 필요 없는 휴대용 Python + 필요한 패키지를 미리 설치한 것
 #   - browsers\ : 자동 실행용 Chromium
 #   - setup.bat : 인터넷에서 아무것도 받지 않는 폐쇄망용 설치 파일로 바꿔 넣음
-# 결과: dist\teamproject_폐쇄망용_<날짜>.zip
+# 결과: dist\냥비서_폐쇄망용_<날짜>.zip
 # 처음 한 번은 인터넷에서 받느라 몇 분 걸리고, 이후에는 dist\_offline_cache 를 다시 씀.
 # 이 파일은 UTF-8(BOM)으로 저장해야 Windows PowerShell 5.1이 한글을 바르게 읽는다.
 $ErrorActionPreference = 'Stop'
@@ -20,9 +20,9 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # 1) 프로그램 파일 — 일반용과 같은 고르기 규칙
 Write-Host "[1/5] 프로그램 파일 고르는 중..."
 & (Join-Path $PSScriptRoot 'make_github_zip.ps1') -StageOnly
-$stage = Join-Path $dist 'teamproject_폐쇄망용'
+$stage = Join-Path $dist '냥비서_폐쇄망용'
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-Copy-Item -Recurse (Join-Path $dist 'teamproject_github') $stage
+Copy-Item -Recurse (Join-Path $dist '냥비서_github') $stage
 foreach ($n in @('배포_일반용_묶기.bat', '배포_폐쇄망용_묶기.bat')) {   # 묶는 도구는 받는 쪽에 필요 없음
     $p = Join-Path $stage $n
     if (Test-Path $p) { Remove-Item -Force $p }
@@ -76,7 +76,7 @@ if ($bad) { throw "Blocked: secret or DB file found in bundle: $($bad.FullName)"
 # 5) 압축
 Write-Host "[5/5] 압축하는 중... (용량이 커서 1~3분 걸림)"
 $stamp = Get-Date -Format 'yyyyMMdd_HHmm'
-$zip = Join-Path $dist "teamproject_폐쇄망용_$stamp.zip"
+$zip = Join-Path $dist "냥비서_폐쇄망용_$stamp.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip)
 

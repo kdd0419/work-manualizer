@@ -29,13 +29,16 @@ STOP_REASONS = {
     "blocked": "금융 거래·계정 보호 규칙 때문에 AI가 실행할 수 없는 동작입니다.",
     "prepare_failed": "실행을 시작하지 못했습니다.",
     "site_unreachable": "사이트에 접속하지 못했습니다.",
+    "window_missing": "실행할 프로그램 창을 찾지 못했습니다.",
+    "unsupported": "자동 실행을 지원하지 않는 동작입니다.",
+    "chooser": "녹화 때 없던 선택 창이 떠서 무엇을 고를지 정할 수 없습니다.",
 }
 HUMAN_HANDOFF = "자동 실행을 멈췄습니다. 이 단계부터는 사람이 직접 처리하세요."
 
 # 멈춘 이유별 '이렇게 해 보세요' (실행 결과 화면·AI 직원 보고에 함께 보여 줌)
 STOP_HINTS = {
-    "element_not_found": "멈춘 화면 사진에서 그 버튼·입력 칸이 보이는지 확인하세요. 이름이 바뀌었거나 위치가 옮겨졌으면 "
-                         "② 해석 탭의 '말로 고치기'로 이 단계를 고치거나, 이 부분만 다시 녹화하세요.",
+    "element_not_found": "멈춘 화면 사진에서 그 버튼·입력 칸이 보이는지 확인하세요. 화면이 늦게 뜬 것이면 [같은 단계 다시 시도]를, "
+                         "이름이 바뀌었으면 ④ 매크로 실행의 '✏️ 매크로 고치기 → 찾는 방법'에서 보이는 글자를 고치세요.",
     "unexpected_page": "로그인이 풀렸거나 앞 단계 뒤에 다른 화면(안내·오류)이 떴을 수 있습니다. 직접 로그인해 본 뒤 다시 실행하세요.",
     "no_result": "같은 조건(날짜·구분)으로 직접 조회해 보세요. 정말 0건이면 오늘은 처리할 것이 없는 정상 상황일 수 있습니다.",
     "error_message": "멈춘 화면의 오류 문구를 읽고, 입력한 값(날짜·번호 등)이 맞는지 확인하세요.",
@@ -44,11 +47,15 @@ STOP_HINTS = {
     "action_failed": "화면이 늦게 뜨면 다시 실행하면 될 때가 많습니다. 계속 같은 곳에서 멈추면 아래 '자세한 오류'를 전산 담당자에게 보여 주세요.",
     "file_missing": "고른 파일이 실제로 있는지, 다른 프로그램(Excel)에서 열려 있지 않은지 확인하세요.",
     "structure_mismatch": "녹화 때와 같은 양식(시트 이름·머리글 순서)의 파일인지 확인하세요. 양식이 바뀌었으면 새 파일로 다시 녹화하세요.",
-    "excel_not_found": "파일에 그 시트·열·행이 있는지 확인하세요. 열 이름이 바뀌었으면 '말로 고치기'로 고칠 수 있습니다.",
+    "excel_not_found": "파일에 그 시트·열·행이 있는지 확인하세요. 파일을 고친 뒤 [이어서 실행]으로 멈춘 단계부터 다시 할 수 있습니다.",
     "formula_error": "결과 파일(_중단.xlsx)에서 오류 칸을 열어 원인(빈 칸, 0으로 나누기 등)을 확인하세요.",
     "blocked": "안전 규칙으로 막은 동작입니다. 이 단계는 사람이 직접 처리하세요.",
     "prepare_failed": "아래 원인을 확인한 뒤 다시 실행하세요.",
     "site_unreachable": "주소가 맞는지, 이 PC의 브라우저로 그 주소가 직접 열리는지, 사내망(VPN)·인터넷 연결을 확인한 뒤 다시 실행하세요.",
+    "window_missing": "그 프로그램을 켜고 녹화 때와 같은 화면(창 제목)을 연 뒤 다시 실행하세요. 대화상자 단계라면 앞 단계에서 그 창이 떴는지 확인하세요.",
+    "unsupported": "이 단계(끌기 등)는 사람이 직접 하세요. 매크로 고치기에서 이 단계를 건너뛰기로 둘 수 있습니다.",
+    "chooser": "같은 이름이 여러 개라 사이트가 고르라고 묻는 경우가 많습니다. 멈춘 화면에서 직접 고른 뒤 [건너뛰기]로 이어 가거나, "
+               "입력 값을 더 정확하게(종목코드 등) 바꿔 다시 실행하세요.",
 }
 
 # 자동 실행 도구가 내는 영어 오류 → 한국어 설명 (먼저 맞는 것)
@@ -97,6 +104,43 @@ def stop_info(step_def: dict | None, rec: dict, reason: str, detail: str = "") -
             "hint": STOP_HINTS.get(reason, ""), "detail": detail[:1500], "screenshot": rec.get("screenshot", "")}
 
 
+DECIDE_TIMEOUT = 30 * 60   # 실패 뒤 사람의 결정을 기다리는 최대 시간 (지나면 끝내기)
+
+
+def wait_decision(control: Path, run_dir: Path, stop: dict, log) -> str:
+    """실패한 단계에서 멈춘 채로 사람의 결정을 기다린다: 'retry'(같은 단계 다시) · 'skip'(건너뛰고 계속) · 'stop'(끝내기).
+
+    관리 화면은 PAUSED= 줄로 멈춘 곳을 알고, 결정은 control 파일({"decision": …})로 보낸다.
+    브라우저·프로그램 창은 열어 둔 채라, 사람이 그 화면에서 문제(팝업·로그인 등)를 직접 해결한 뒤 다시 시도할 수 있다.
+    """
+    control = Path(control)
+    try:
+        control.write_text(json.dumps({"decision": ""}), encoding="utf-8")
+    except Exception:
+        return "stop"
+    log(f"⏸ {stop.get('step')}단계에서 멈췄습니다 — 창은 열어 둔 채 기다립니다. 관리 화면에서 [다시 시도]·[건너뛰고 계속]·[끝내기]를 고르세요.")
+    print("PAUSED=" + json.dumps({**stop, "run_dir": Path(run_dir).name}, ensure_ascii=False), flush=True)
+    end = time.time() + DECIDE_TIMEOUT
+    decision = "stop"
+    while time.time() < end:
+        try:
+            d = json.loads(control.read_text(encoding="utf-8")).get("decision", "")
+        except Exception:
+            d = ""
+        if d in ("retry", "skip", "stop"):
+            decision = d
+            break
+        time.sleep(0.5)
+    else:
+        log("결정을 30분 동안 받지 못해 실행을 끝냅니다.")
+    try:
+        control.write_text(json.dumps({"decision": ""}), encoding="utf-8")
+    except Exception:
+        pass
+    print("RESUMED=" + decision, flush=True)
+    return decision
+
+
 def url_path(url: str) -> str:
     """URL에서 경로만 뽑는다 (예: http://x/a?b=1 → /a)."""
     return urlparse(url).path or "/"
@@ -130,26 +174,65 @@ def find_element(page: Page, locator: dict, strategies=("id", "label", "text", "
     input_type = locator.get("input_type", "")
     deadline = time.monotonic() + timeout_ms / 1000
     while True:
-        for s in strategies:
-            loc = None
-            if s == "id" and locator.get("id"):
-                loc = page.locator(f'[id="{locator["id"]}"]')
-            elif s == "label" and locator.get("label") and tag in ("input", "select", "textarea"):
-                loc = page.get_by_label(locator["label"], exact=True)
-                if input_type in ("radio", "checkbox") and locator.get("name"):
-                    loc = loc.and_(page.locator(f'[name="{locator["name"]}"]'))
-            elif s == "text" and locator.get("text") and tag in ("button", "a", "input"):
-                role = "link" if tag == "a" else "button"
-                loc = page.get_by_role(role, name=locator["text"], exact=True)
-            elif s == "selector" and locator.get("selector"):
-                loc = page.locator(locator["selector"])
-            if loc is not None:
-                found = _unique(loc)
-                if found is not None:
-                    return found, s
+        for scope, where in _scopes(page, locator.get("frame", "")):
+            for s in strategies:
+                loc = None
+                if s == "text" and locator.get("text_value"):
+                    # 변수 값에 따라 달라지는 항목(자동완성 목록 등): 이번 실행 값이 들어 있는 항목 (그 값으로 시작하는 것 먼저)
+                    v = locator["text_value"]
+                    base = scope.locator(tag or "a, button, li, [role=option]")
+                    for pat in (rf"^\s*{re.escape(v)}(\s|$)", rf"^\s*{re.escape(v)}", re.escape(v)):
+                        try:
+                            cand = base.filter(has_text=re.compile(pat))
+                            for i in range(min(cand.count(), 20)):
+                                if cand.nth(i).is_visible():
+                                    return cand.nth(i), "text(이번 값)" + where
+                        except Exception:
+                            break
+                    continue
+                if s == "id" and locator.get("id"):
+                    loc = scope.locator(f'[id="{locator["id"]}"]')
+                elif s == "label" and locator.get("label") and tag in ("input", "select", "textarea", ""):
+                    loc = scope.get_by_label(locator["label"], exact=True)
+                    if input_type in ("radio", "checkbox") and locator.get("name"):
+                        loc = loc.and_(scope.locator(f'[name="{locator["name"]}"]'))
+                elif s == "text" and locator.get("text"):
+                    if tag in ("button", "a", "input"):
+                        role = "link" if tag == "a" else "button"
+                        loc = scope.get_by_role(role, name=locator["text"], exact=True)
+                    elif tag:   # 버튼이 아닌 메뉴(div·li·td·span): 그 종류 요소 중 글자(첫 줄)가 같은 것
+                        loc = scope.locator(tag).filter(has_text=re.compile(rf"^\s*{re.escape(locator['text'])}(\s|$)"))
+                    else:       # 매크로 고치기에서 직접 추가한 단계: 보이는 글자로
+                        loc = scope.get_by_text(locator["text"], exact=True)
+                elif s == "selector" and locator.get("selector"):
+                    loc = scope.locator(locator["selector"])
+                if loc is not None:
+                    found = _unique(loc)
+                    if found is not None:
+                        return found, s + where
         if time.monotonic() > deadline:
             return None, ""
         page.wait_for_timeout(200)
+
+
+def _scopes(page: Page, frame: str):
+    """요소를 찾을 곳: 녹화 때 프레임(iframe) 안이었으면 그 프레임 먼저, 그다음 본 화면과 나머지 프레임.
+
+    회사 인트라넷은 메뉴·본문을 프레임으로 나눈 화면이 많아, 본 화면에서만 찾으면 못 찾는다.
+    """
+    frames = [f for f in page.frames if f != page.main_frame]
+    named = [f for f in frames if frame and (f.name == frame or _frame_id(f) == frame)]
+    out = [(f, f" · 프레임 '{frame}'") for f in named] + [(page, "")]
+    out += [(f, " · 프레임") for f in frames if f not in named]
+    return out
+
+
+def _frame_id(f) -> str:
+    try:
+        el = f.frame_element()
+        return el.get_attribute("id") or el.get_attribute("name") or ""
+    except Exception:
+        return ""
 
 
 def robust_click(loc: Locator) -> str:

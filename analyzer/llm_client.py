@@ -106,7 +106,9 @@ OLLAMA_RECOMMENDED = [
 ]
 # 화면의 모델 고르기 기본 목록 (키가 있으면 서비스에서 실제 목록을 받아 옴)
 KNOWN_MODELS = {
-    "gemini": ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-pro", "gemini-3.7-pro"],
+    # 2026-12 유료 키로 확인한 목록 (Gemini 4 네 가지는 성능·요금 설명이 없어 이름만 등록)
+    "gemini": ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon",
+               "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"],
     "claude": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5", "claude-sonnet-5"],
     "openai": [],
     "ollama": [m["name"] for m in OLLAMA_RECOMMENDED],
@@ -194,9 +196,9 @@ def fallback_model_name() -> str:
 
 
 def is_light(model: str) -> bool:
-    """가벼운 모델(판단이 약함)인지 — AI 직접 조작 같은 어려운 일에는 쓰지 않는다."""
-    m = model.lower()
-    return "lite" in m or "haiku" in m or "mini" in m
+    """가벼운 모델(판단이 약함)인지 — AI 직접 조작 같은 어려운 일에는 쓰지 않는다.
+    lite·haiku·mini가 '-'·'_'·':'·'/' 로 나뉜 낱말일 때만 (gemini의 'mini'를 가벼운 모델로 잘못 보지 않게)."""
+    return bool(re.search(r"(^|[-_:/.])(lite|haiku|mini)($|[-_:/.\d])", model.lower()))
 
 
 def reload_config() -> None:
@@ -579,9 +581,11 @@ def list_models() -> list[str]:
     names = []
     for m in get_client().models.list():
         actions = getattr(m, "supported_actions", None) or []
-        if not actions or "generateContent" in actions:
-            names.append(m.name.removeprefix("models/"))
-    return sorted(names)
+        name = m.name.removeprefix("models/")
+        # 글로 답하는 모델만 — 사진 생성(image·nano-banana)·리서치·에이전트 전용 모델은 고르면 오류가 나므로 뺀다
+        if (not actions or "generateContent" in actions) and not re.search(r"image|banana|research|antigravity|tts|embedding", name):
+            names.append(name)
+    return sorted(names, key=lambda n: (n.startswith("gemini"), n), reverse=True)   # Gemini 먼저, 높은 버전부터
 
 
 def main() -> None:

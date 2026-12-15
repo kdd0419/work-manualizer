@@ -8,6 +8,7 @@
 - AI가 정하는 것: 화면에 보이는 대상 이름, 단계 설명, 의미 없는 클릭 제외, 데이터 변경 여부
 """
 import argparse
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -17,7 +18,9 @@ from .josa import fix_josa
 
 BATCH_SIZE = 8   # 한 번의 AI 요청에 묶는 이벤트 수 (무료 등급 요청 수 절약)
 CHANGE_WORDS = ("저장", "등록", "수정", "삭제", "승인", "신청", "확정", "제출", "출석", "작성", "전송")
-LOCATOR_KEYS = ("tag", "id", "name", "input_type", "label", "group_label", "text", "selector")
+LOCATOR_KEYS = ("tag", "id", "name", "input_type", "label", "group_label", "text", "selector", "frame", "frame_url")
+TAG_KO = {"div": "영역", "span": "글자", "li": "목록 항목", "td": "표 칸", "th": "표 머리", "tr": "표 줄", "img": "그림",
+          "p": "글", "i": "아이콘", "svg": "아이콘", "ul": "목록", "table": "표", "section": "영역", "label": "항목"}
 
 
 def _path(url: str) -> str:
@@ -54,6 +57,9 @@ def prefilter(events: list[dict]) -> list[dict]:
                 click["action"] = "다운로드"
                 click["download_filename"] = ev.get("filename", "")
             continue
+        elif kind == "enter":   # 입력칸에서 Enter (검색창 등)
+            c["action"] = "엔터"
+            c.pop("value", None)
         elif kind == "input":
             c["action"] = "입력"
         elif kind == "change":
@@ -66,6 +72,10 @@ def prefilter(events: list[dict]) -> list[dict]:
             else:
                 c["action"] = "클릭"
                 c.pop("value", None)
+                # 누를 수 없는 곳(빈 영역·긴 글 상자)을 누른 것: 버튼·메뉴가 아니고 짧은 이름도 없으면 업무 단계가 아님
+                # (짧은 글자가 있는 칸은 표의 줄 선택처럼 쓰일 수 있어 남긴다)
+                if ev.get("clickable") is False and not (ev.get("text") or ev.get("label")):
+                    c["auto_drop"] = "누를 수 있는 버튼·메뉴가 아닌 빈 곳을 누름"
         else:
             continue
         # 같은 칸 반복 입력: 직전 단계가 같은 칸 입력이면 앞의 것을 버린다
@@ -86,16 +96,23 @@ def _ai_view(c: dict) -> dict:
     return v
 
 
+def _hint(ph: str) -> str:
+    """입력칸 안내 글자에서 핵심 말만: '검색어를 입력해 주세요.' → '검색어', '종목명·지수명 입력' → '종목명·지수명'."""
+    s = re.sub(r"\s*(을|를)?\s*(입력|검색|선택)\s*(해\s*)?(주세요|하세요|하십시오|바랍니다)?[.!…\s]*$", "", (ph or "").strip())
+    return s.strip(" .") or (ph or "").strip()
+
+
 def default_target(c: dict) -> str:
     """규칙 기반 대상 이름."""
     if c["action"] == "이동":
         return c.get("title") or "시작 화면"
     if c.get("input_type") == "radio":
         return c.get("group_label") or c.get("name") or "선택 항목"
-    name = (c.get("label") or c.get("short_text") or c.get("text") or c.get("id")
-            or c.get("name") or c.get("tag", ""))
-    if c.get("tag") == "a" and not c.get("short_text") and len(name) > 20:
-        name = name[:20].rstrip() + "…"   # 긴 링크 문장은 줄여서 표시
+    name = c.get("label") or c.get("short_text") or c.get("text") or _hint(c.get("placeholder", "")) or c.get("name") or ""
+    if not name:   # 이름 없는 요소: 'div' 같은 태그 이름 대신 알아보기 쉬운 말로
+        name = f"이름 없는 {TAG_KO.get(c.get('tag', ''), c.get('tag') or '항목')}"
+    if len(name) > 24:
+        name = name[:24].rstrip() + "…"   # 긴 문장은 줄여서 표시
     if c["action"] in ("클릭", "다운로드") and c.get("tag") in ("button", "input"):
         return f"{name} 버튼"
     return name
@@ -114,7 +131,34 @@ def default_description(c: dict, target: str) -> str:
         return f"{target}을(를) 눌러 파일({c.get('download_filename', '')})을 내려받는다"
     if a == "제출":
         return "입력한 내용을 제출한다"
+    if a == "엔터":
+        return f"{target}에서 Enter 키를 눌러 실행한다"
+    if target.startswith("이름 없는 "):
+        return f"화면 사진의 빨간 상자 부분({target})을 클릭한다"
     return f"{target}을(를) 클릭한다"
+
+
+def _with_screen(desc: str, c: dict, prev_title: str | None) -> str:
+    """화면(페이지 제목)이 바뀐 첫 단계에는 어느 화면인지 붙인다 (AI 없이도 맥락이 보이게)."""
+    title = (c.get("title") or "").strip()
+    if c["action"] == "이동" or not title or title == prev_title:
+        return desc
+    return f"'{title[:30]}' 화면에서 {desc}"
+
+
+def _fill_missing_shots(steps: list[dict], events: list[dict]) -> None:
+    """사진이 없는 단계: 같은 화면의 바로 다음(없으면 앞) 기록 사진을 쓴다 — 빨리 넘어가 못 찍은 화면 보완."""
+    by_seq = {e["seq"]: e for e in events}
+    for i, s in enumerate(steps):
+        if s.get("screenshot"):
+            continue
+        ev = by_seq.get(s["event_seq"], {})
+        later = [e for e in events if e["seq"] > s["event_seq"] and e.get("screenshot")
+                 and (e.get("url") == ev.get("url") or e["type"] == "navigate")]
+        pick = later[0]["screenshot"] if later else next((p["screenshot"] for p in reversed(steps[:i]) if p.get("screenshot")), "")
+        if pick:
+            s["screenshot"] = pick
+            s["note"] = (s.get("note", "") + " 사진은 가까운 화면으로 대신함").strip()
 
 
 def _guess_changes(c: dict) -> bool:
@@ -163,7 +207,10 @@ def interpret(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
         _overview(rec_dir, use_ai, log)
         return path
     cands = prefilter(data["events"])
-    log(f"이벤트 {len(data['events'])}개 → 해석 대상 {len(cands)}개")
+    auto = [c for c in cands if c.get("auto_drop")]
+    cands = [c for c in cands if not c.get("auto_drop")]
+    log(f"이벤트 {len(data['events'])}개 → 해석 대상 {len(cands)}개"
+        + (f" (빈 곳 클릭 {len(auto)}개는 자동으로 뺌)" if auto else ""))
 
     ai_steps: dict[int, dict] = {}
     dropped: list[dict] = []
@@ -185,6 +232,7 @@ def interpret(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
 
     dropped_seqs = {d["event_seq"] for d in dropped}
     steps: list[dict] = []
+    prev_title = None
     for c in cands:
         # AI는 '클릭'만 제외할 수 있다. 입력·선택·다운로드 등은 재실행에 꼭 필요하므로 남긴다.
         if c["seq"] in dropped_seqs and c["action"] == "클릭":
@@ -196,8 +244,8 @@ def interpret(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
             "event_seq": c["seq"],
             "action": c["action"],
             "target": target,
-            "value": c.get("value", "") if c["action"] not in ("클릭", "다운로드", "제출") else "",
-            "description": fix_josa(str(ai.get("description") or default_description(c, target))),
+            "value": c.get("value", "") if c["action"] not in ("클릭", "다운로드", "제출", "엔터") else "",
+            "description": fix_josa(str(ai.get("description") or _with_screen(default_description(c, target), c, prev_title))),
             "changes_data": bool(ai.get("changes_data")) or _guess_changes(c),
             "locator": {k: c.get(k, "") for k in LOCATOR_KEYS},
             "page_url": c.get("url", ""),
@@ -207,9 +255,16 @@ def interpret(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
             step["option_value"] = c["option_value"]
         if c.get("download_filename"):
             step["download_filename"] = c["download_filename"]
+        if c.get("click_at") and c["action"] in ("클릭", "다운로드"):
+            step["click_at"] = c["click_at"]   # 요소 안에서 누른 자리 (실행 때 같은 자리를 누름)
+        if c["action"] == "클릭" and c.get("input_type") == "checkbox" and isinstance(c.get("checked"), bool):
+            step["checked"] = c["checked"]     # 누른 뒤 상태 — 실행 때 이미 그 상태면 누르지 않음
         if use_ai and c["seq"] not in ai_steps and c["seq"] not in dropped_seqs:
             step["note"] = "AI 응답에 없어 규칙 기반으로 채움"
+        prev_title = (c.get("title") or "").strip() or prev_title
         steps.append(step)
+    _fill_missing_shots(steps, data["events"])
+    dropped += [{"event_seq": c["seq"], "reason": c["auto_drop"]} for c in auto]
 
     from .llm_client import model_name
     out = {
@@ -220,7 +275,7 @@ def interpret(rec: str | Path, use_ai: bool = True, prompt_version: str = "v1",
         "model": model_name() if use_ai else "규칙 기반(AI 미사용)",
         "prompt_version": prompt_version if use_ai else None,
         "steps": steps,
-        "dropped": [d for d in dropped if d["event_seq"] in {c["seq"] for c in cands if c["action"] == "클릭"}],
+        "dropped": [d for d in dropped if d["event_seq"] in {c["seq"] for c in cands + auto if c["action"] == "클릭"}],
     }
     path = write_json(rec_dir / "steps.json", out)
     log(f"단계 {len(steps)}개 → {path}")
