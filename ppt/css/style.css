@@ -906,17 +906,18 @@ ul.dash li::before { content: '—'; position: absolute; left: 0; color: var(--i
 
 .declare .chain span.hl { background: var(--red); border-color: var(--red); color: var(--paper); }
 
-/* 평가 슬라이드의 홍보 결과 메모 */
-.promo {
-    margin-top: 24px;
-    border: 3px solid var(--red);
-    background: var(--note);
-    padding: 18px 26px;
-    font-size: 24px;
-    line-height: 1.6;
+/* 평가 슬라이드의 플랫폼별 홍보 성과 카드 */
+.promo-grid .card h3 { font-size: 30px; margin-bottom: 4px; }
+.promo-grid .card .big {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 96px;
+    line-height: 1.1;
+    color: var(--red);
+    margin-bottom: 10px;
 }
-
-.promo b { color: var(--red); margin-right: 14px; }
+.promo-grid .card .big small { font-size: 40px; margin-left: 6px; color: var(--ink); }
+.promo-grid .card p { font-size: 24px; }
 .staff-out .tag { margin-bottom: 4px; }
 
 /* ===========================================
