@@ -64,6 +64,26 @@ class SlidePresentation {
             };
             video.addEventListener('click', toggle);
             slide.querySelector('.play-btn').addEventListener('click', toggle);
+
+            // 재생 위치 막대: 영상 진행에 맞춰 움직이고, 끌면 그 위치로 이동
+            const seek = slide.querySelector('.video-seek input');
+            if (!seek) return;
+            const time = slide.querySelector('.video-seek .time');
+            const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+            const update = () => {
+                const d = video.duration || 0;
+                if (d) seek.value = (video.currentTime / d) * 1000;
+                seek.style.setProperty('--pct', `${seek.value / 10}%`);
+                time.textContent = `${fmt(video.currentTime)} / ${fmt(d)}`;
+            };
+            video.addEventListener('timeupdate', update);
+            video.addEventListener('loadedmetadata', update);
+            seek.addEventListener('input', () => {
+                if (video.duration) video.currentTime = (seek.value / 1000) * video.duration;
+                update();
+            });
+            // 끌고 난 뒤 포커스를 풀어 화살표 키가 막대 대신 슬라이드를 넘기게 한다
+            seek.addEventListener('change', () => seek.blur());
         });
     }
 

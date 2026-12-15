@@ -20,7 +20,7 @@
 
     <!-- ============ 01. 인트로 영상 ============
          영상 파일: static/intro.mp4 (없으면 안내 화면이 보인다) -->
-    <section class="slide video-slide" aria-label="인트로 영상">
+    <section class="slide video-slide vertical" aria-label="인트로 영상">
         <div class="doc-head"><span class="video-title">Intro</span><span><b>첨부 1</b>영상</span><span class="pg"></span></div>
         <div class="video-box">
         <video playsinline preload="auto"><source src="static/intro.mp4" type="video/mp4"></video>
@@ -83,7 +83,7 @@
             <h2 class="reveal d2">시연 한 번이면 <em>AI 직원</em>까지</h2>
             <p class="lead reveal d3">평소대로 일을 한 번 하면 매뉴얼과 매크로가 생기고, 그 업무를 AI 직원에게 맡길 수 있습니다.</p>
         </div>
-        <div class="body flow">
+        <div class="body flow" style="top:400px; bottom:250px">
             <div class="card reveal d3">
                 <span class="tag">INPUT</span>
                 <h3>업무를 한 번<br>평소대로</h3>
@@ -100,7 +100,7 @@
                 <span class="tag">OUTPUT</span>
                 <h3>① 업무 매뉴얼</h3>
                 <p>스크린샷 · 판단 기준 → PDF</p>
-                <h3 style="margin-top:16px">② 다시 실행되는 매크로</h3>
+                <h3 style="margin-top:10px">② 다시 실행되는 매크로</h3>
                 <p>값만 바꿔 재실행, 이상하면 멈춤</p>
                 <div class="staff-out">
                     <span class="tag">냥비서만의 차별점</span>
@@ -108,6 +108,10 @@
                     <p>업무를 묶어 맡기면 근무하고 보고</p>
                 </div>
             </div>
+        </div>
+        <div class="declare reveal d6">
+            <p>저희는 매뉴얼에서 멈추지 않았습니다. <em>매뉴얼을 보고 일하는 직원</em>까지 만들었습니다.</p>
+            <div class="chain"><span>기록</span>→<span>실행</span>→<span class="hl">위임</span></div>
         </div>
     </section>
 
@@ -194,10 +198,10 @@
             <div class="pin" style="left:43.2%; top:13.4%">4</div>
         </div>
         <ol class="steps filled reveal d4" style="position:absolute; left:1340px; right:110px; top:350px">
-            <li><span class="n">1</span><div><b>직원 고용</b>매크로 여러 개를 묶어 한 직원에게</div></li>
+            <li><span class="n">1</span><div><b>직원 고용</b>매크로 여러 개를 묶어 한 직원에게 — 말로 설명해서 고용</div></li>
             <li><span class="n">2</span><div><b>지시 · 예약 근무</b>말로 지시하거나 시간을 정해 두면 알아서</div></li>
-            <li><span class="n">3</span><div><b>완료 보고</b>결과 파일에 AI가 쓴 인사이트 보고서까지</div></li>
-            <li><span class="n">4</span><div><b>결재</b>첫 근무는 사람이 결재, 성공하면 검증된 업무</div></li>
+            <li><span class="n">3</span><div><b>완료 보고</b>결과 파일(엑셀 · PDF)에 AI가 쓴 인사이트 보고서까지</div></li>
+            <li><span class="n">4</span><div><b>결재</b>첫 근무는 사람이 결재, 성공하면 검증된 업무 · 실패하면 멈춰서 묻기</div></li>
         </ol>
         <p class="reveal d5" style="position:absolute; left:1340px; right:110px; top:880px; font-family:var(--font-mono); font-size:20px; color:var(--red)">시연: 증시 데이터 수집 → 인사이트 보고서</p>
     </section>
@@ -256,6 +260,7 @@
                 <tr><td class="k">성공</td><td>파일이 받아짐 / 저장 메시지가 뜸 / 멈춰야 할 때 멈춤</td></tr>
             </table>
             <p style="margin-top:16px; font-size:20px; color:var(--ink-soft)">2026-11-26, 규칙 기반 매크로 · docs/results</p>
+            <p class="promo"><b>홍보 결과</b>GitHub 스타 52개(목표 50개 달성) · 인스타그램 · 유튜브 조회수 합계 약 1.1만회</p>
         </div>
         <div class="reveal d3" style="position:absolute; left:960px; right:140px; top:250px">
             <div class="chart" role="img" aria-label="재실행 성공률 막대 그래프: v1 10/30, v3 28/30, v4 30/30">
@@ -292,6 +297,10 @@
             <h2>시연 영상</h2>
             <p><code>ppt/static/demo.mp4</code> 를 넣으면 여기서 재생됩니다</p>
         </div></div>
+        </div>
+        <div class="video-seek">
+            <input type="range" min="0" max="1000" value="0" step="1" aria-label="재생 위치">
+            <span class="time">0:00 / 0:00</span>
         </div>
     </section>
 
